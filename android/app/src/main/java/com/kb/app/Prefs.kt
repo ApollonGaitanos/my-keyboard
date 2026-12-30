@@ -23,6 +23,16 @@ class Prefs(ctx: Context) {
         get() = (sp.getString("recent", null) ?: "😂 ❤️ 🤣 😍 😊 🙏 😘 😭 👍 😅 😁 🔥 🥰 💕 🎉 😎 🤔 🙄").split(' ')
         set(v) = sp.edit().putString("recent", v.joinToString(" ")).apply()
 
+    /** Βρέθηκε νέα έκδοση, αλλά το Android θέλει επιβεβαίωση. */
+    var updateWaits: Boolean
+        get() = sp.getBoolean("updateWaits", false)
+        set(v) = sp.edit().putBoolean("updateWaits", v).apply()
+
+    /** Το είπε ήδη η μπάρα. */
+    var updateTold: Boolean
+        get() = sp.getBoolean("updateTold", false)
+        set(v) = sp.edit().putBoolean("updateTold", v).apply()
+
     companion object {
         val THEME = Choice("theme", "Θέμα", listOf("Όπως το κινητό", "Φωτεινό", "Σκούρο"), 0)
         val HEIGHT = Choice("height", "Ύψος πλήκτρων", listOf("Πολύ χαμηλό", "Χαμηλό", "Κανονικό", "Ψηλό", "Πολύ ψηλό"), 2)
@@ -42,6 +52,8 @@ class Prefs(ctx: Context) {
 
         val TEXT = Toggle("text", "Κίνηση μέσα στο κείμενο", "Το γράμμα και ο κέρσορας γλιστρούν στη θέση τους, σε όσες εφαρμογές το επιτρέπουν", true)
         val EMOJI = Toggle("emoji", "Πλήκτρο emoji", "Τα emoji ανοίγουν πάντα και με κράτημα στο enter", true)
+
+        val UPDATE = Toggle("update", "Αυτόματες ενημερώσεις", "Μία φορά τη μέρα, με Wi-Fi, όταν δεν χρησιμοποιείς το κινητό", true)
 
         val SECTIONS = listOf(
             "Γράψιμο" to listOf(OPEN, UNDO, SPACE, DOT, CAPS, LEARN),

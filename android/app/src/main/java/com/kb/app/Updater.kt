@@ -20,7 +20,7 @@ import org.json.JSONObject
 
 /**
  * Αυτόματες ενημερώσεις. Το μοναδικό σημείο της εφαρμογής που αγγίζει το δίκτυο: διαβάζει δύο αρχεία
- * από μια σταθερή διεύθυνση και δεν στέλνει τίποτα. Το Android δέχεται μόνο APK με το ίδιο κλειδί υπογραφής.
+ * από μια σταθερή διεύθυνση (τις εκδόσεις του repo) και δεν στέλνει τίποτα. Το Android δέχεται μόνο APK με το ίδιο κλειδί υπογραφής.
  */
 object Updater {
     val source: String = BuildConfig.UPDATES
@@ -44,6 +44,8 @@ object Updater {
     sealed class Result {
         object Latest : Result()
         class Installing(val name: String) : Result()
+        /** Υπάρχει νέα έκδοση, αλλά το Android δεν έχει δώσει ακόμα άδεια εγκατάστασης. */
+        class Waiting(val name: String) : Result()
         class Failed(val why: String) : Result()
     }
 
@@ -63,7 +65,11 @@ object Updater {
         val apk = File(ctx.cacheDir, "update.apk")
         if (v.getLong("code") <= now) {
             apk.delete()
+            Prefs(ctx).updateWaits = false
             Result.Latest
+        } else if (!ctx.packageManager.canRequestPackageInstalls()) {
+            waits(ctx)
+            Result.Waiting(name)
         } else {
             val want = v.getString("sha256")
             if (!apk.exists() || hash(apk) != want) {
@@ -81,6 +87,12 @@ object Updater {
         Result.Failed("Δεν υπάρχει σύνδεση με τις ενημερώσεις")
     } catch (e: Exception) {
         Result.Failed(e.message ?: e.javaClass.simpleName)
+    }
+
+    /** Χρειάζεται ένα πάτημα από τον χρήστη: το λέει η μπάρα, μία φορά για κάθε έκδοση που βρέθηκε. */
+    fun waits(ctx: Context) {
+        Prefs(ctx).updateWaits = true
+        Prefs(ctx).updateTold = false
     }
 
     private fun hash(f: File): String {
@@ -118,7 +130,8 @@ class UpdateJob : JobService() {
         return true
     }
 
-    override fun onStopJob(p: JobParameters) = false
+    /** Χάθηκε το Wi-Fi ή πιάστηκε το κινητό: ξανά αργότερα. */
+    override fun onStopJob(p: JobParameters) = true
 }
 
 class InstallResult : BroadcastReceiver() {
@@ -128,7 +141,7 @@ class InstallResult : BroadcastReceiver() {
                 @Suppress("DEPRECATION")
                 val ask = i.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
                 // Στο παρασκήνιο δεν ανοίγει παράθυρο: το λέει η μπάρα του πληκτρολογίου την επόμενη φορά.
-                Updater.screen?.invoke(ask, null) ?: run { Prefs(ctx).updateWaits = true }
+                Updater.screen?.invoke(ask, null) ?: Updater.waits(ctx)
             }
             PackageInstaller.STATUS_SUCCESS -> Unit
             else -> Updater.screen?.invoke(null, i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "")

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
@@ -16,6 +17,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import kotlin.concurrent.thread
 
 /** Ρυθμίσεις. Το πεδίο δοκιμής μένει πάντα ορατό πάνω, για να φαίνεται αμέσως κάθε αλλαγή. */
 class MainActivity : Activity() {
@@ -25,6 +27,7 @@ class MainActivity : Activity() {
     private lateinit var words: LinearLayout
     private lateinit var setup: LinearLayout
     private lateinit var field: EditText
+    private var version: TextView? = null
 
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
@@ -57,6 +60,11 @@ class MainActivity : Activity() {
         for ((title, items) in Prefs.SECTIONS) {
             header(title)
             for (i in items) if (i is Prefs.Toggle) toggle(i) else choice(i as Prefs.Choice)
+        }
+        if (Updater.on) {
+            header("Ενημερώσεις")
+            toggle(Prefs.UPDATE)
+            version = row("Έλεγχος τώρα", "") { update() }
         }
         header("Το λεξικό μου")
         row("Προσθήκη λέξης", "Ή κράτα πατημένη μια λέξη στην μπάρα") { add() }
@@ -105,7 +113,38 @@ class MainActivity : Activity() {
     }
 
     /** Το ανοιχτό πληκτρολόγιο ξαναδιαβάζει τις ρυθμίσεις. */
-    private fun refresh() = getSystemService(InputMethodManager::class.java).restartInput(field)
+    private fun refresh() {
+        getSystemService(InputMethodManager::class.java).restartInput(field)
+        Updater.schedule(this)
+    }
+
+    private fun say(s: String) { version?.apply { text = s; visibility = View.VISIBLE } }
+
+    private fun update() {
+        // Μία φορά: το Android ζητά άδεια για να εγκαθιστά το πληκτρολόγιο τις δικές του εκδόσεις.
+        if (!packageManager.canRequestPackageInstalls()) {
+            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            return
+        }
+        say("Ψάχνω…")
+        Updater.screen = { ask, error -> if (ask != null) startActivity(ask) else say("Δεν εγκαταστάθηκε. $error") }
+        thread {
+            val r = Updater.check(applicationContext)
+            runOnUiThread {
+                say(when (r) {
+                    is Updater.Result.Latest -> "Έχεις την τελευταία έκδοση"
+                    is Updater.Result.Installing -> "Εγκαθίσταται η ${r.name}. Η οθόνη θα κλείσει μόνη της."
+                    is Updater.Result.Waiting -> "Υπάρχει η ${r.name}. Πάτησέ το ξανά."
+                    is Updater.Result.Failed -> r.why
+                })
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        Updater.screen = null
+        super.onDestroy()
+    }
 
     private fun add() {
         val e = EditText(this).apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD }
@@ -125,6 +164,11 @@ class MainActivity : Activity() {
         val chosen = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)?.startsWith("$packageName/") == true
         setup.visibility = if (on && chosen) View.GONE else View.VISIBLE
         Engine.start(this) { fill() }
+        say(when {
+            prefs.updateWaits -> "Υπάρχει νέα έκδοση: πάτησε για εγκατάσταση"
+            !packageManager.canRequestPackageInstalls() -> "Πάτησε μία φορά για να επιτρέψεις τις ενημερώσεις"
+            else -> "Έχεις την έκδοση ${packageManager.getPackageInfo(packageName, 0).versionName}"
+        })
     }
 
     private fun fill() {

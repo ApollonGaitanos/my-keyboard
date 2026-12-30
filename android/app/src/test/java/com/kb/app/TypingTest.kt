@@ -393,6 +393,15 @@ class TypingTest {
         File(System.getProperty("shots")!!, "settings.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    /** Η μπάρα το λέει μία φορά, όχι σε κάθε άνοιγμα. */
+    @Test fun waitingUpdateIsToldOnce() {
+        Updater.waits(s)
+        open()
+        assertTrue(Prefs(s).updateWaits && Prefs(s).updateTold)
+        shot("update")
+        assertTrue(Updater.source.startsWith("https://"))
+    }
+
     @Test fun questionMarkByHoldingPeriod() {
         type("ελα")
         key(7.75f, 3, 450)

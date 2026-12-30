@@ -90,6 +90,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
 
     override fun onCreate() {
         super.onCreate()
+        Updater.schedule(this)
         greek = prefs.greek
         Engine.start(this) {
             Engine.greek(greek)
@@ -217,6 +218,10 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
         asked = 0
         follow()
         restart()
+        if (prefs.updateWaits && !prefs.updateTold) {
+            prefs.updateTold = true
+            view.flash("Νέα έκδοση: άνοιξε το «Πληκτρολόγιο»")
+        }
     }
 
     override fun onFinishInputView(finishing: Boolean) {

@@ -2,7 +2,7 @@
 
 Πρωτότυπο σε Rust, χωρίς εξαρτήσεις. Αποκωδικοποιεί όλη τη φράση μαζί: κάθε άγγιγμα
 είναι σημείο με πιθανότητες για κάθε πλήκτρο, και το space είναι ένα πλήκτρο σαν τα άλλα.
-Δεν στέλνει τίποτα στο δίκτυο.
+Δεν στέλνει τίποτα στο δίκτυο· η εφαρμογή συνδέεται μόνο για να κατεβάσει νέα έκδοση.
 
 - `src/layout.rs` γεωμετρία πλήκτρων, κοινή για τις δύο γλώσσες
 - `src/model.rs` λεξικό (trie) και γλωσσικό μοντέλο trigram
@@ -24,7 +24,8 @@
 των emoji· τα σύμβολα είναι στο `res/raw/emoji.txt`, από το πακέτο unicode-emoji-json (MIT).
 
 Το `Stage.kt` ζωγραφίζει τις κινήσεις μέσα στο κείμενο των εφαρμογών, σε διάφανο στρώμα από πάνω τους.
-Οι αυτόματες ενημερώσεις εκκρεμούν: `android/updates-later/HOOKS.md`.
+Το `Updater.kt` ενημερώνει την εφαρμογή από τις εκδόσεις αυτού του repo. Νέα έκδοση: ανέβασε `versionCode` και
+`versionName` στο `app/build.gradle.kts`, κάνε commit και push, και τρέξε `android/release.sh "τι άλλαξε"`.
 Τεστ: `android/build.sh testReleaseUnitTest`. Το `android/own.jks` υπογράφει το APK και δεν είναι στο repo·
 βάλ' το στη θέση του από το προσωπικό αντίγραφο πριν χτίσεις. Χωρίς αυτό,
 νέα έκδοση δεν εγκαθίσταται πάνω στην παλιά και χάνεται το προσωπικό λεξικό.
@@ -36,7 +37,11 @@
 `train <φάκελος> model/kb.bin` θέλει στον φάκελο: `el_full.txt`, `en_full.txt`
 (hermitdave/FrequencyWords 2018), `pc.tsv` (6 εκατ. πρώτες γραμμές του ParaCrawl 9 en-el) και
 `xnli.tsv` (XTREME, translate-train en-el). Το `eval` θέλει επίσης το UD_Greek-GUD (`gud-train.conllu`,
-`gud-test.conllu`). Πριν μοιραστεί το μοντέλο σε άλλους, έλεγχος των αδειών αυτών των δεδομένων.
+`gud-test.conllu`). Τα κείμενα δεν είναι στο repo.
+
+Πηγές του μοντέλου (`web/model.bin`): [FrequencyWords](https://github.com/hermitdave/FrequencyWords) (CC BY-SA 4.0),
+[ParaCrawl](https://paracrawl.eu) (CC0) και [XNLI](https://github.com/facebookresearch/XNLI) (CC BY-NC 4.0).
+Το μοντέλο δίνεται για μη εμπορική χρήση, με αναφορά σε αυτές τις πηγές.
 
 ## Αποτελέσματα
 

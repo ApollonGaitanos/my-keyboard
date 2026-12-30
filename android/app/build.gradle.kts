@@ -10,9 +10,14 @@ android {
         applicationId = "com.kb.app"
         minSdk = 28
         targetSdk = 34
-        versionCode = 4
-        versionName = "0.4"
+        versionCode = (findProperty("code") as String?)?.toInt() ?: 5
+        versionName = "0.5"
+        // Από πού ενημερώνεται. Με -Pupdates=http://… δοκιμάζεται σε τοπικό διακομιστή.
+        val updates = findProperty("updates") as String? ?: "https://github.com/ApollonGaitanos/my-keyboard/releases/latest/download/"
+        buildConfigField("String", "UPDATES", "\"$updates\"")
+        manifestPlaceholders["cleartext"] = updates.startsWith("http://").toString()
     }
+    buildFeatures { buildConfig = true }
     signingConfigs {
         // Σταθερό κλειδί, ώστε κάθε νέα έκδοση να εγκαθίσταται πάνω στην προηγούμενη.
         create("own") {
