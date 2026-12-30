@@ -23,8 +23,10 @@
         <activity android:name=".WordsActivity" android:label="Το λεξικό μου" android:exported="false" />
         <activity android:name=".ColorsActivity" android:label="Θέματα" android:exported="false" />
         <activity android:name=".LookActivity" android:label="Το δικό μου θέμα" android:exported="false" />
+        <!-- directBootAware: γράφει και τον κωδικό του κινητού μετά από επανεκκίνηση, πριν ξεκλειδώσουν τα αρχεία της εφαρμογής. -->
         <service
             android:name=".KeyboardService"
+            android:directBootAware="true"
             android:exported="true"
             android:label="@string/app"
             android:permission="android.permission.BIND_INPUT_METHOD">

@@ -1,5 +1,9 @@
 package com.kb.app
 
+import android.content.IntentFilter
+import android.content.Intent
+import android.content.Context
+import android.content.BroadcastReceiver
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.inputmethodservice.InputMethodService
@@ -87,7 +91,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
     private var last = Last.TOUCH
     private val later = Handler(Looper.getMainLooper())
 
-    private val prefs by lazy { Prefs(this) }
+    private lateinit var prefs: Prefs
     /** Όσα έσβησε το τελευταίο ⌫, για να επιστρέψουν αν γίνει σύρσιμο. */
     private var erased = ""
     /** Κείμενο πριν τον κέρσορα και θέση του, όσο διαρκεί το σύρσιμο από το ⌫. */
@@ -100,13 +104,44 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
 
     override fun onCreate() {
         super.onCreate()
-        Updater.schedule(this)
-        clipboard?.addPrimaryClipChangedListener(copied)
+        prefs = Prefs(this)
         greek = prefs.greek
+        clipboard?.addPrimaryClipChangedListener(copied)
+        if (!prefs.locked) return begin()
+        registerReceiver(unlocked, IntentFilter(Intent.ACTION_USER_UNLOCKED))
+        val usual = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            if (prefs.locked) runCatching { prefs.crashes++ }
+            usual?.uncaughtException(t, e)
+        }
+    }
+
+    /** Όσα θέλουν τα αρχεία της εφαρμογής: οι ρυθμίσεις, η μηχανή, το λεξικό. */
+    private fun begin() {
+        prefs.keepCopy()
+        Updater.schedule(this)
         Engine.start(this) {
             Engine.greek(greek)
             if (::view.isInitialized) restart()
         }
+    }
+
+    // Πριν το πρώτο ξεκλείδωμα μετά από επανεκκίνηση γράφει απλά γράμματα, χωρίς διόρθωση: φτάνει για τον κωδικό του κινητού.
+    private val unlocked = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) = wake()
+    }
+
+    /** Το κινητό ξεκλείδωσε: από εδώ και πέρα όλα κανονικά, με τις πραγματικές ρυθμίσεις. */
+    private fun wake() {
+        if (!prefs.locked || Prefs.locked(this)) return
+        unregisterReceiver(unlocked)
+        prefs = Prefs(this)
+        greek = prefs.greek
+        begin()
+        if (!::view.isInitialized) return
+        val open = isInputViewShown
+        setInputView(onCreateInputView())
+        if (open) currentInputEditorInfo?.let { onStartInputView(it, true) }
     }
 
     override fun onCreateInputView(): View {
@@ -184,6 +219,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
     override fun onDestroy() {
         asking.shutdown()
         clipboard?.removePrimaryClipChangedListener(copied)
+        if (prefs.locked) unregisterReceiver(unlocked)
         super.onDestroy()
     }
 
@@ -195,6 +231,10 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
 
     override fun onStartInput(info: EditorInfo, restarting: Boolean) {
         super.onStartInput(info, restarting)
+        wake()
+        // Αν έπεσε στην οθόνη κλειδώματος, τον κωδικό τον γράφει το άλλο πληκτρολόγιο: κανείς δεν μένει κλειδωμένος έξω.
+        // Από την πρώτη φορά, γιατί μετά τη δεύτερη το Android δεν το ξαναξεκινά για μισή ώρα.
+        if (prefs.locked && prefs.crashes > 0) switchToNextInputMethod(false)
         clear()
         cursor = info.initialSelEnd
         selected = info.initialSelStart != info.initialSelEnd

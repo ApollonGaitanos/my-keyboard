@@ -23,6 +23,7 @@ object Engine {
     /** Φορτώνει στο παρασκήνιο· το [done] τρέχει στο κύριο νήμα. */
     fun start(ctx: Context, done: () -> Unit) {
         if (ready) return done()
+        if (Prefs.locked(ctx)) return
         waiting += done
         if (loading) return
         loading = true

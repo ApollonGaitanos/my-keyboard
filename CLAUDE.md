@@ -25,7 +25,7 @@ Android SDK (platform 35, build-tools 35.0.0), NDK r27c, `gh` συνδεδεμέ
 `emulator -avd kb -no-window -no-audio -no-snapshot -gpu swangle -feature -Vulkan` (με `swiftshader_indirect` πέφτει) και μετά
 `adb shell settings put secure show_ime_with_hard_keyboard 1`.
 
-Τεστ: `android/build.sh testReleaseUnitTest` (47) και, αφού βγει το `model/kb.bin` όπως λέει το README, `cargo test --release` (12).
+Τεστ: `android/build.sh testReleaseUnitTest` (48) και, αφού βγει το `model/kb.bin` όπως λέει το README, `cargo test --release` (12).
 
 ## Δημόσιο repo
 
@@ -42,6 +42,10 @@ Android SDK (platform 35, build-tools 35.0.0), NDK r27c, `gh` συνδεδεμέ
 
 ## Πού βρισκόμαστε
 
+- Η 0.9 (το πληκτρολόγιο γράφει και τον κωδικό του κινητού μετά από επανεκκίνηση, `directBootAware`) βγήκε στις 30/12/2026, δοκιμασμένη σε εξομοιωτή Android 16.
+  Πριν το πρώτο ξεκλείδωμα δεν υπάρχουν μηχανή, λεξικό και αρχεία: ό,τι τρέχει εκεί διαβάζει μόνο το αντίγραφο του `Prefs.keepCopy` (εμφάνιση και αίσθηση, ποτέ κείμενο).
+  Αν πέσει εκεί έστω μία φορά, περνά στο άλλο πληκτρολόγιο· μετά τη δεύτερη το Android δεν το ξαναξεκινά για μισή ώρα. Κάθε αλλαγή στην εκκίνηση του
+  `KeyboardService` δοκιμάζεται με `adb shell locksettings set-password abc1`, επανεκκίνηση και ξεκλείδωμα.
 - Η 0.8 (20 θέματα με φωτεινή και σκούρα όψη, δικά σου θέματα) βγήκε στις 30/12/2026, δοκιμασμένη σε εξομοιωτή Android 16.
   Διορθώνει ένα λάθος της 0.7: όταν το Android έκλεινε την εφαρμογή με ανοιχτές ρυθμίσεις, στην επαναφορά άλλαζαν μόνες τους όσες είναι
   με ενωμένα κουμπιά (`joined()` στο `Page.kt`, τεστ `settingsSurviveRestoredScreen`).

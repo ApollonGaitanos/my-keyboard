@@ -1,11 +1,43 @@
 package com.kb.app
 
 import android.content.Context
+import android.content.SharedPreferences
+import android.os.UserManager
 import org.json.JSONArray
 
 /** Όλες οι ρυθμίσεις, με τις προεπιλογές τους. Η οθόνη ρυθμίσεων χτίζεται από αυτές τις λίστες. */
 class Prefs(private val ctx: Context) {
-    private val sp = ctx.getSharedPreferences("kb", Context.MODE_PRIVATE)
+    /**
+     * Μετά από επανεκκίνηση και πριν το πρώτο ξεκλείδωμα, το Android κρατά κλειδωμένα τα αρχεία της εφαρμογής.
+     * Τότε διαβάζεται το αντίγραφο του [keepCopy], που είναι σε χώρο ανοιχτό από την αρχή.
+     */
+    val locked = locked(ctx)
+    private val early: SharedPreferences by lazy { ctx.createDeviceProtectedStorageContext().getSharedPreferences("early", Context.MODE_PRIVATE) }
+    private val sp = if (locked) early else ctx.getSharedPreferences("kb", Context.MODE_PRIVATE)
+
+    private val changed = SharedPreferences.OnSharedPreferenceChangeListener { _, key -> if (key == null || key in EARLY) copy() }
+
+    /** Κρατά το αντίγραφο ενημερωμένο όσο ζει αυτό το αντικείμενο. */
+    fun keepCopy() {
+        if (locked) return
+        copy()
+        sp.registerOnSharedPreferenceChangeListener(changed)
+    }
+
+    /** Μόνο πώς φαίνεται και πώς νιώθει το πληκτρολόγιο. Τίποτα από όσα γράφει ο χρήστης. */
+    private fun copy() = early.edit().clear().apply {
+        for ((k, v) in sp.all) if (k in EARLY) when (v) {
+            is Int -> putInt(k, v)
+            is Boolean -> putBoolean(k, v)
+            is String -> putString(k, v)
+        }
+    }.apply()
+
+    /** Πόσες φορές έπεσε το πληκτρολόγιο πριν ξεκλειδώσει το κινητό. Μηδενίζεται με το ξεκλείδωμα. */
+    var crashes: Int
+        get() = early.getInt("crashes", 0)
+        @android.annotation.SuppressLint("ApplySharedPref")
+        set(v) { early.edit().putInt("crashes", v).commit() }
 
     class Toggle(val key: String, val title: String, val about: String, val default: Boolean)
     /** Το [short] είναι ό,τι χωρά πάνω στο κουμπί κάθε επιλογής. */
@@ -54,7 +86,7 @@ class Prefs(private val ctx: Context) {
     /** Τα πιο πρόσφατα πρώτα. */
     var emoji: List<String>
         get() = (sp.getString("recent", null) ?: "😂 ❤️ 🤣 😍 😊 🙏 😘 😭 👍 😅 😁 🔥 🥰 💕 🎉 😎 🤔 🙄").split(' ')
-        set(v) = sp.edit().putString("recent", v.joinToString(" ")).apply()
+        set(v) { if (!locked) sp.edit().putString("recent", v.joinToString(" ")).apply() }
 
     /** Πότε αντιγράφηκε το τελευταίο κείμενο που δεν χρειάζεται πια να προτείνει η μπάρα. */
     var clipSeen: Long
@@ -72,6 +104,8 @@ class Prefs(private val ctx: Context) {
         set(v) = sp.edit().putBoolean("updateTold", v).apply()
 
     companion object {
+        fun locked(c: Context) = !c.getSystemService(UserManager::class.java).isUserUnlocked
+
         private const val OPAQUE = 0xFF shl 24
         private fun percent(off: String) = { v: Int -> if (v == 0) off else "$v%" }
 
@@ -121,5 +155,8 @@ class Prefs(private val ctx: Context) {
             )),
         )
         val OPEN_WORDS = listOf(1, 2, 3, 5)
+
+        private val EARLY = listOf(THEME, PASTE).map { it.key } + listOf(SIZE, HOLD, HAPTIC, SOUND).flatMap { listOfNotNull(it.key, it.old?.first) } +
+            listOf(BORDERS, NUMBERS, HINTS, BUBBLE, ANIMATE, EMOJI).map { it.key } + listOf("look", "looks", "greek")
     }
 }

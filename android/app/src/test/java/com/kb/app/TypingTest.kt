@@ -811,6 +811,46 @@ class TypingTest {
         }
     }
 
+    /** Μετά από επανεκκίνηση, πριν ξεκλειδώσει το κινητό: γράφει κωδικό με την ίδια εμφάνιση, και μετά γυρίζει στα κανονικά. */
+    @Test fun typesPasswordBeforeUnlock() {
+        val app = RuntimeEnvironment.getApplication()
+        val users = shadowOf(app.getSystemService(android.os.UserManager::class.java))
+        val p = Prefs(s)
+        p.set(Prefs.SIZE, 130); p.set(Prefs.THEME, 1); p.look = "mint"; p.emoji = listOf("🦄")
+        p.keepCopy()
+        p.set(Prefs.HOLD, 450)
+        val early = app.createDeviceProtectedStorageContext().getSharedPreferences("early", 0)
+        assertEquals(450, early.getInt("holdMs", 0))
+        assertTrue("προσωπικά στον ανοιχτό χώρο: ${early.all.keys}", early.all.keys.none { it in listOf("recent", "clipSeen", "learn") })
+
+        users.setUserUnlocked(false)
+        val c = Robolectric.buildService(TestService::class.java).create()
+        val k = c.get()
+        val field = EditText(app).apply { inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        val info = EditorInfo()
+        k.ic = field.onCreateInputConnection(info); k.info = info
+        val stage = k.onCreateInputView()
+        k.onStartInput(info, false); k.onStartInputView(info, false)
+        val board = find<KeyboardView>(stage)!!
+        assertEquals(Look.READY.first { it.id == "mint" }.light.back, board.backColor)
+        board.measure(MeasureSpec.makeMeasureSpec(1080, MeasureSpec.EXACTLY), 0); board.layout(0, 0, 1080, board.measuredHeight)
+        val lock = Prefs(k)
+        assertTrue(lock.locked)
+        lock.emoji = listOf("🔑")
+        assertTrue("recent" !in early.all)
+        k.symbol("a"); k.symbol("1"); k.symbol("!")
+        assertEquals("a1!", field.text.toString())
+        k.backspace()
+        assertEquals("a1", field.text.toString())
+        k.onFinishInput()
+
+        users.setUserUnlocked(true)
+        k.onStartInput(info, false)
+        assertEquals(listOf("🦄"), Prefs(k).emoji)
+        assertEquals(130, Prefs(k).get(Prefs.SIZE))
+        c.destroy()
+    }
+
     /** Η μπάρα το λέει μία φορά, όχι σε κάθε άνοιγμα. */
     @Test fun waitingUpdateIsToldOnce() {
         Updater.waits(s)
