@@ -1,4 +1,5 @@
 //! Γέφυρα προς το Kotlin (com.kb.app.Engine). Όλες οι κλήσεις εκτός από το load γίνονται στο κύριο νήμα.
+//! Το load ετοιμάζει και όσα έχει μάθει, ώστε το loadUser να μην κρατά το πληκτρολόγιο.
 
 use crate::{decoder::*, model::Model, user::User};
 use jni::objects::{JClass, JString};
@@ -6,9 +7,10 @@ use jni::sys::{jboolean, jfloat, jint, jstring};
 use jni::JNIEnv;
 use std::ptr::addr_of_mut;
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 static MODEL: OnceLock<Model> = OnceLock::new();
+static USER: Mutex<Option<User>> = Mutex::new(None);
 static mut DEC: Option<Decoder<'static>> = None;
 
 /// Δημιουργείται στην πρώτη κλήση από το κύριο νήμα, αφού έχει φορτωθεί το μοντέλο.
@@ -26,20 +28,21 @@ fn give(env: &JNIEnv, s: String) -> jstring {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_kb_app_Engine_load(mut env: JNIEnv, _: JClass, path: JString) -> jboolean {
-    let path = text(&mut env, &path);
+pub extern "system" fn Java_com_kb_app_Engine_load(mut env: JNIEnv, _: JClass, path: JString, user: JString) -> jboolean {
+    let (path, user) = (text(&mut env, &path), text(&mut env, &user));
     if MODEL.get().is_none() {
         let Some(m) = std::fs::read(path).ok().and_then(|d| Model::load(&d)) else { return 0 };
         let _ = MODEL.set(m);
     }
+    let u = User::load(MODEL.get().unwrap(), &user);
+    *USER.lock().unwrap() = Some(u);
     1
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_kb_app_Engine_loadUser(mut env: JNIEnv, _: JClass, s: JString) {
-    let s = text(&mut env, &s);
+pub extern "system" fn Java_com_kb_app_Engine_loadUser(_: JNIEnv, _: JClass) {
     let d = dec();
-    d.user = Rc::new(User::load(MODEL.get().unwrap(), &s));
+    d.user = Rc::new(USER.lock().unwrap().take().unwrap_or_default());
     d.reset();
 }
 

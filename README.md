@@ -7,7 +7,7 @@
 - `src/layout.rs` γεωμετρία πλήκτρων, κοινή για τις δύο γλώσσες
 - `src/model.rs` λεξικό (trie) και γλωσσικό μοντέλο trigram
 - `src/decoder.rs` beam search· οι ρυθμίσεις είναι στο `Params`
-- `src/user.rs` ό,τι μαθαίνει από τον χρήστη
+- `src/user.rs` ό,τι μαθαίνει από τον χρήστη, με όριο: ξεχνά πρώτα όσα γράφτηκαν λίγο και παλιά
 - `src/web.rs`, `web/` σελίδα δοκιμής (WebAssembly)
 - `src/android.rs`, `android/` η εφαρμογή (Kotlin)
 - `src/bin/` `train`, `eval`, `errs`, `try`

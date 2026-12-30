@@ -19,6 +19,7 @@ object Engine {
     private val waiting = mutableListOf<() -> Unit>()
     private val main = Handler(Looper.getMainLooper())
     private lateinit var userFile: File
+    private var written = 0
 
     /** Φορτώνει στο παρασκήνιο· το [done] τρέχει στο κύριο νήμα. */
     fun start(ctx: Context, done: () -> Unit) {
@@ -39,12 +40,11 @@ object Engine {
                 GZIPInputStream(app.assets.open("model.bin"), 1 shl 16).use { i -> tmp.outputStream().use { i.copyTo(it, 1 shl 16) } }
                 tmp.renameTo(model)
             }
-            val ok = load(model.path)
-            val user = if (userFile.exists()) userFile.readText() else ""
+            val ok = load(model.path, if (userFile.exists()) userFile.readText() else "")
             main.post {
                 loading = false
                 if (ok) {
-                    loadUser(user)
+                    loadUser()
                     ready = true
                     waiting.forEach { it() }
                 }
@@ -57,6 +57,9 @@ object Engine {
     fun persist() {
         if (!ready) return
         val s = saveUser()
+        // Το πληκτρολόγιο κλείνει συχνά χωρίς να έμαθε κάτι: τότε δεν ξαναγράφεται το αρχείο.
+        if (s.hashCode() == written) return
+        written = s.hashCode()
         thread {
             synchronized(this) {
                 val tmp = File(userFile.path + ".tmp")
@@ -68,10 +71,10 @@ object Engine {
 
     fun learned(): List<String> =
         if (!ready) emptyList()
-        else saveUser().lineSequence().map { it.split(' ') }.filter { it.size == 3 && it[0] == "w" && it[2].toFloat() >= 3f }.map { it[1] }.sorted().toList()
+        else saveUser().lineSequence().map { it.split(' ') }.filter { it.size >= 3 && it[0] == "w" && it[2].toFloat() >= 3f }.map { it[1] }.sorted().toList()
 
-    @JvmStatic private external fun load(path: String): Boolean
-    @JvmStatic private external fun loadUser(s: String)
+    @JvmStatic private external fun load(path: String, user: String): Boolean
+    @JvmStatic private external fun loadUser()
     @JvmStatic private external fun saveUser(): String
     @JvmStatic external fun greek(on: Boolean)
     @JvmStatic external fun begin(before: String)

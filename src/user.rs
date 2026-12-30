@@ -3,7 +3,7 @@
 
 use crate::layout::word_keys;
 use crate::model::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Μια άγνωστη λέξη μπαίνει στο λεξικό αφού μαζέψει τόσους βαθμούς.
 const LEARN_AFTER: f32 = 3.0;
@@ -12,15 +12,49 @@ pub const TYPED: f32 = 1.0;
 pub const PICKED: f32 = 1.5;
 pub const ADDED: f32 = 6.0;
 
+/// Όρια σε όσα κρατά το αρχείο: ζευγάρια λέξεων, και άγνωστες λέξεις που δεν μπήκαν ακόμα στο λεξικό.
+/// Όσες μπήκαν στο λεξικό δεν σβήνονται ποτέ μόνες τους.
+pub const MAX_PAIRS: usize = 60_000;
+pub const MAX_UNKNOWN: usize = 3_000;
+/// Το ρολόι μετρά γραμμένες λέξεις, όχι μέρες: ένα χτύπημα ανά τόσες.
+const TICK: u32 = 1000;
+/// Μετά από τόσα χτυπήματα χωρίς να ξαναγραφτεί, κάτι μετρά για μισό όταν πρέπει να διαλέξουμε τι θα ξεχαστεί.
+const HALF_LIFE: f32 = 100.0;
+
+/// Πόσες φορές γράφτηκε κάτι και πότε την τελευταία.
+#[derive(Clone, Copy, Default)]
+struct Habit {
+    n: f32,
+    at: u32,
+}
+
+impl Habit {
+    fn worth(self, now: u32) -> f32 {
+        self.n * 0.5f32.powf(now.saturating_sub(self.at) as f32 / HALF_LIFE)
+    }
+}
+
+/// Κρατά τα `max` πιο χρήσιμα. Ο πρώτος αριθμός είναι η αξία.
+fn best<T>(v: &mut Vec<(f32, T)>, max: usize) {
+    if v.len() > max {
+        v.select_nth_unstable_by(max, |a, b| b.0.total_cmp(&a.0));
+        v.truncate(max);
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct User {
     pub words: Vec<String>,
-    count: Vec<f32>,
+    count: Vec<Habit>,
+    /// Λέξη με πεζά → θέση στο `words`.
+    index: HashMap<String, u32>,
+    /// Πόσες λέξεις έχουν γραφτεί συνολικά.
+    typed: u32,
     pub nodes: Vec<Node>,
     pub node_words: Vec<u32>,
     uni: HashMap<u32, f32>,
     total: f32,
-    next: HashMap<u32, (f32, HashMap<u32, f32>)>,
+    next: HashMap<u32, (f32, HashMap<u32, Habit>)>,
 }
 
 pub fn is_latin(w: &str) -> bool {
@@ -29,7 +63,7 @@ pub fn is_latin(w: &str) -> bool {
 
 impl User {
     pub fn uni_lp(&self, i: usize) -> f32 {
-        (self.count[i] * 2e-5).ln().min(-5.0)
+        (self.count[i].n * 2e-5).ln().min(-5.0)
     }
 
     /// Ανακατεύει τις συνήθειες του χρήστη με το γενικό μοντέλο.
@@ -37,19 +71,18 @@ impl User {
         if self.total == 0.0 {
             return lp;
         }
-        let get = |m: &HashMap<u32, f32>, t: f32| m.get(&w).map_or(0.0, |c| c / t);
         let l1 = 0.12 * self.total / (self.total + 100.0);
-        let mut p = (1.0 - l1) * lp.exp() + l1 * get(&self.uni, self.total);
+        let mut p = (1.0 - l1) * lp.exp() + l1 * self.uni.get(&w).map_or(0.0, |c| c / self.total);
         if let Some((t, m)) = self.next.get(&c1) {
             let l2 = 0.35 * t / (t + 3.0);
-            p = (1.0 - l2) * p + l2 * get(m, *t);
+            p = (1.0 - l2) * p + l2 * m.get(&w).map_or(0.0, |c| c.n / t);
         }
         p.ln()
     }
 
     fn rebuild(&mut self, m: &Model) {
         let n = m.words.len() as u32;
-        let ids: Vec<u32> = (0..self.words.len() as u32).filter(|&i| self.count[i as usize] >= LEARN_AFTER).collect();
+        let ids: Vec<u32> = (0..self.words.len() as u32).filter(|&i| self.count[i as usize].n >= LEARN_AFTER).collect();
         let list: Vec<(String, u32, bool, f32)> =
             ids.iter().map(|&i| (self.words[i as usize].to_lowercase(), n + i, is_latin(&self.words[i as usize]), self.uni_lp(i as usize))).collect();
         (self.nodes, self.node_words) = build_trie(&list, m.nodes.len() as u32, m.node_words.len() as u32);
@@ -57,7 +90,17 @@ impl User {
 
     pub fn find(&self, m: &Model, w: &str) -> Option<u32> {
         let w = w.to_lowercase();
-        m.find(&w).or_else(|| self.words.iter().position(|x| x.to_lowercase() == w).map(|i| (m.words.len() + i) as u32))
+        m.find(&w).or_else(|| self.index.get(&w).map(|i| m.words.len() as u32 + i))
+    }
+
+    fn push(&mut self, w: &str, c: Habit) {
+        self.index.entry(w.to_lowercase()).or_insert(self.words.len() as u32);
+        self.words.push(w.into());
+        self.count.push(c);
+    }
+
+    fn now(&self) -> u32 {
+        self.typed / TICK
     }
 
     /// Μαθαίνει από έτοιμο κείμενο. Επιστρέφει true αν άλλαξε το λεξικό.
@@ -78,16 +121,18 @@ impl User {
                     continue;
                 }
                 None => {
-                    self.words.push(w.to_string());
-                    self.count.push(0.0);
+                    self.push(w, Habit::default());
                     (m.words.len() + self.words.len() - 1) as u32
                 }
             };
+            self.typed = self.typed.saturating_add(1);
+            let at = self.now();
             if id as usize >= m.words.len() {
-                self.count[id as usize - m.words.len()] += weight;
-                changed = true;
+                let c = &mut self.count[id as usize - m.words.len()];
+                *c = Habit { n: c.n + weight, at };
+                changed |= c.n >= LEARN_AFTER;
             }
-            self.add(prev, id, weight.min(2.0));
+            self.add(prev, id, Habit { n: weight.min(2.0), at });
             prev = if raw.ends_with(['.', '!', '?', ';', '\n']) { BOS } else { id };
         }
         if changed {
@@ -96,12 +141,13 @@ impl User {
         changed
     }
 
-    fn add(&mut self, prev: u32, id: u32, n: f32) {
-        *self.uni.entry(id).or_default() += n;
-        self.total += n;
+    fn add(&mut self, prev: u32, id: u32, h: Habit) {
+        *self.uni.entry(id).or_default() += h.n;
+        self.total += h.n;
         let e = self.next.entry(prev).or_default();
-        e.0 += n;
-        *e.1.entry(id).or_default() += n;
+        e.0 += h.n;
+        let c = e.1.entry(id).or_default();
+        *c = Habit { n: c.n + h.n, at: c.at.max(h.at) };
     }
 
     pub fn followers(&self, c1: u32) -> impl Iterator<Item = u32> + '_ {
@@ -110,43 +156,55 @@ impl User {
 
     /// Σβήνει μια λέξη που έμαθε. Οι λέξεις του γενικού λεξικού δεν αλλάζουν.
     pub fn forget(&mut self, m: &Model, w: &str) {
-        if let Some(i) = self.words.iter().position(|x| x.to_lowercase() == w.to_lowercase()) {
-            self.count[i] = 0.0;
+        if let Some(&i) = self.index.get(&w.to_lowercase()) {
+            self.count[i as usize].n = 0.0;
             self.rebuild(m);
         }
     }
 
+    /// Γράφει ό,τι έμαθε, ως τα όρια: όταν δεν χωρούν όλα, μένουν έξω όσα γράφτηκαν λίγες φορές και παλιά.
     pub fn save(&self, m: &Model) -> String {
+        let (n, now) = (m.words.len(), self.now());
+        let mut unknown: Vec<(f32, usize)> =
+            (0..self.words.len()).filter(|&i| self.count[i].n > 0.0 && self.count[i].n < LEARN_AFTER).map(|i| (self.count[i].worth(now), i)).collect();
+        best(&mut unknown, MAX_UNKNOWN);
+        let few: HashSet<usize> = unknown.into_iter().map(|x| x.1).collect();
+        let kept = |i: usize| self.count[i].n >= LEARN_AFTER || few.contains(&i);
+        let known = |id: u32| id == BOS || (id as usize) < n || kept(id as usize - n);
+        let mut pairs: Vec<(f32, (u32, u32, Habit))> = vec![];
+        for (&a, (_, to)) in self.next.iter().filter(|x| known(*x.0)) {
+            pairs.extend(to.iter().filter(|x| known(*x.0)).map(|(&b, &h)| (h.worth(now), (a, b, h))));
+        }
+        best(&mut pairs, MAX_PAIRS);
+
         let name = |i: u32| match i {
             BOS => "<s>",
-            i if (i as usize) < m.words.len() => &m.words[i as usize],
-            i => &self.words[i as usize - m.words.len()],
+            i if (i as usize) < n => &m.words[i as usize],
+            i => &self.words[i as usize - n],
         };
-        let mut s = String::new();
-        for (w, c) in self.words.iter().zip(&self.count).filter(|x| *x.1 > 0.0) {
-            s += &format!("w {w} {c}\n");
+        let mut s = format!("t {}\n", self.typed);
+        for i in (0..self.words.len()).filter(|&i| kept(i)) {
+            s += &format!("w {} {} {}\n", self.words[i], self.count[i].n, self.count[i].at);
         }
-        for (a, (_, m2)) in &self.next {
-            for (b, c) in m2 {
-                s += &format!("n {} {} {c}\n", name(*a), name(*b));
-            }
+        for (_, (a, b, h)) in pairs {
+            s += &format!("n {} {} {} {}\n", name(a), name(b), h.n, h.at);
         }
         s
     }
 
+    /// Διαβάζει και τα αρχεία πριν την 0.10, που δεν έγραφαν πότε.
     pub fn load(m: &Model, s: &str) -> User {
         let mut u = User::default();
         for l in s.lines() {
             let f: Vec<&str> = l.split(' ').collect();
+            let at = |i: usize| f.get(i).and_then(|x| x.parse().ok()).unwrap_or(0);
             match f[..] {
-                ["w", w, c] => {
-                    u.words.push(w.into());
-                    u.count.push(c.parse().unwrap_or(0.0));
-                }
-                ["n", a, b, c] => {
+                ["t", _] => u.typed = at(1),
+                ["w", w, c] | ["w", w, c, _] => u.push(w, Habit { n: c.parse().unwrap_or(0.0), at: at(3) }),
+                ["n", a, b, c] | ["n", a, b, c, _] => {
                     let a = if a == "<s>" { Some(BOS) } else { u.find(m, a) };
-                    if let (Some(a), Some(b), Ok(c)) = (a, u.find(m, b), c.parse()) {
-                        u.add(a, b, c);
+                    if let (Some(a), Some(b), Ok(n)) = (a, u.find(m, b), c.parse()) {
+                        u.add(a, b, Habit { n, at: at(4) });
                     }
                 }
                 _ => {}

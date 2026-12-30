@@ -25,7 +25,7 @@ Android SDK (platform 35, build-tools 35.0.0), NDK r27c, `gh` συνδεδεμέ
 `emulator -avd kb -no-window -no-audio -no-snapshot -gpu swangle -feature -Vulkan` (με `swiftshader_indirect` πέφτει) και μετά
 `adb shell settings put secure show_ime_with_hard_keyboard 1`.
 
-Τεστ: `android/build.sh testReleaseUnitTest` (48) και, αφού βγει το `model/kb.bin` όπως λέει το README, `cargo test --release` (12).
+Τεστ: `android/build.sh testReleaseUnitTest` (48) και, αφού βγει το `model/kb.bin` όπως λέει το README, `cargo test --release` (14).
 
 ## Δημόσιο repo
 
@@ -42,6 +42,8 @@ Android SDK (platform 35, build-tools 35.0.0), NDK r27c, `gh` συνδεδεμέ
 
 ## Πού βρισκόμαστε
 
+- Η 0.10 βγήκε στις 30/12/2026, δοκιμασμένη σε εξομοιωτή Android 16: όσα μαθαίνει έχουν όριο (`MAX_PAIRS`, `MAX_UNKNOWN` στο `src/user.rs`, αρχείο ως ~2 MB) και
+  φορτώνουν γρήγορα. Ξεχνά πρώτα όσα γράφτηκαν λίγο και παλιά, ποτέ λέξη του λεξικού. Με 365.000 λέξεις η φόρτωση έπεσε από 2,3 s σε 0,04 s στο PC.
 - Η 0.9 (το πληκτρολόγιο γράφει και τον κωδικό του κινητού μετά από επανεκκίνηση, `directBootAware`) βγήκε στις 30/12/2026, δοκιμασμένη σε εξομοιωτή Android 16.
   Πριν το πρώτο ξεκλείδωμα δεν υπάρχουν μηχανή, λεξικό και αρχεία: ό,τι τρέχει εκεί διαβάζει μόνο το αντίγραφο του `Prefs.keepCopy` (εμφάνιση και αίσθηση, ποτέ κείμενο).
   Αν πέσει εκεί έστω μία φορά, περνά στο άλλο πληκτρολόγιο· μετά τη δεύτερη το Android δεν το ξαναξεκινά για μισή ώρα. Κάθε αλλαγή στην εκκίνηση του

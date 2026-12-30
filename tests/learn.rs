@@ -166,3 +166,51 @@ fn single_letters_never_vanish() {
         }
     }
 }
+
+/// Τα αρχεία πριν την 0.10 δεν έγραφαν πότε γράφτηκε κάτι. Διαβάζονται ολόκληρα.
+#[test]
+fn old_file_is_read() {
+    let m = model();
+    let u = User::load(&m, "w Αδριανή 6\nw brzk 1\nn <s> Αδριανή 4\nn Αδριανή είναι 2.5\n");
+    let mut s: Vec<String> = u.save(&m).lines().map(Into::into).collect();
+    s.sort();
+    assert_eq!(s, ["n <s> Αδριανή 4 0", "n Αδριανή είναι 2.5 0", "t 0", "w brzk 1 0", "w Αδριανή 6 0"]);
+}
+
+/// Όταν γεμίσει, ξεχνά πρώτα όσα γράφτηκαν λίγο και παλιά, και ποτέ λέξη του λεξικού.
+#[test]
+fn forgets_old_and_rare_first() {
+    let m = model();
+    let common: Vec<&String> = m.words.iter().filter(|w| w.chars().count() > 3 && m.find(&w.to_lowercase()).is_some()).take(400).collect();
+    let mut s = String::from("t 900000\nw ζορμπαξ 6 0\n");
+    for i in 0..5000 {
+        s += &format!("w λεξηξ{} 1 {}\n", i, if i < 100 { 890 } else { 1 });
+    }
+    let mut pairs = vec![];
+    'all: for a in &common {
+        for b in &common {
+            pairs.push(format!("{a} {b}"));
+            if pairs.len() == 80_000 {
+                break 'all;
+            }
+        }
+    }
+    for (i, p) in pairs.iter().enumerate() {
+        // 100 συνήθειες που κρατούν από παλιά, 100 πρόσφατες, και οι υπόλοιπες μία φορά και παλιά.
+        s += &format!("n {p} {} {}\n", if i < 100 { 20 } else { 1 }, if (100..200).contains(&i) { 899 } else { 500 });
+    }
+    let out = User::load(&m, &s).save(&m);
+    let has = |l: &str| out.contains(&format!("\n{l} "));
+    assert_eq!(out.lines().filter(|l| l.starts_with("n ")).count(), MAX_PAIRS);
+    assert_eq!(out.lines().filter(|l| l.starts_with("w ")).count(), MAX_UNKNOWN + 1);
+    assert!(has("w ζορμπαξ 6"));
+    assert!((0..100).all(|i| has(&format!("w λεξηξ{i} 1"))));
+    assert!(pairs[..200].iter().all(|p| has(&format!("n {p}"))));
+    // Ό,τι έμεινε ξαναδιαβάζεται ίδιο.
+    let mut a: Vec<&str> = out.lines().collect();
+    let again = User::load(&m, &out).save(&m);
+    let mut b: Vec<&str> = again.lines().collect();
+    a.sort();
+    b.sort();
+    assert_eq!(a, b);
+}
