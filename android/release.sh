@@ -15,6 +15,6 @@ B=$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)
 INFO=$("$B/aapt2" dump badging "$OUT/keyboard.apk" | head -1)
 CODE=$(echo "$INFO" | sed "s/.*versionCode='\([0-9]*\)'.*/\1/")
 NAME=$(echo "$INFO" | sed "s/.*versionName='\([^']*\)'.*/\1/")
-SHA=$(sha256sum "$OUT/keyboard.apk" | cut -d' ' -f1)
+SHA=$( (sha256sum "$OUT/keyboard.apk" 2>/dev/null || shasum -a 256 "$OUT/keyboard.apk") | cut -d' ' -f1)
 echo "{\"code\": $CODE, \"name\": \"$NAME\", \"sha256\": \"$SHA\", \"file\": \"keyboard.apk\"}" > "$OUT/version.json"
 gh release create "v$NAME" "$OUT/keyboard.apk" "$OUT/version.json" --target "$(git rev-parse HEAD)" --title "$NAME" --notes "${1:-}"
