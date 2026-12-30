@@ -78,6 +78,11 @@ object Engine {
     @JvmStatic private external fun saveUser(): String
     @JvmStatic external fun greek(on: Boolean)
     @JvmStatic external fun begin(before: String)
+    /**
+     * Μετά το [begin]: τα γράμματα της λέξης που ακολουθεί, ως το πρώτο κενό, μένουν όπως γράφονται. Στην οθόνη έμεινε το [seen],
+     * από τα πλήκτρα που είχαν πατηθεί το [raw], και το [refused] έσβησε μαζί με τον τόνο του.
+     */
+    @JvmStatic external fun keep(seen: String, raw: String, refused: String)
     @JvmStatic external fun touch(x: Float, y: Float)
     @JvmStatic external fun accent(c: String)
     @JvmStatic external fun backspace()

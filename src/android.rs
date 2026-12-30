@@ -63,6 +63,12 @@ pub extern "system" fn Java_com_kb_app_Engine_begin(mut env: JNIEnv, _: JClass, 
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_kb_app_Engine_keep(mut env: JNIEnv, _: JClass, seen: JString, raw: JString, refused: JString) {
+    let (s, w, r) = (text(&mut env, &seen), text(&mut env, &raw), text(&mut env, &refused));
+    dec().keep(&s, &w, &r)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_kb_app_Engine_touch(_: JNIEnv, _: JClass, x: jfloat, y: jfloat) {
     dec().touch(x, y)
 }

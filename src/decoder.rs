@@ -26,6 +26,8 @@ pub struct Params {
     pub oov: f32,
     /// Πόσο σπάνια τραβά κάποιος ένα γράμμα επίτηδες («ναιιι»).
     pub stretch: f32,
+    /// Μετά το ⌫: πόσο πιο πιθανή πρέπει να είναι η λέξη από τα πλήκτρα, για να κερδίσει εκείνη που φαίνεται.
+    pub unseen: f32,
     /// Προτίμηση σε αυτό που πράγματι πατήθηκε.
     pub literal: f32,
     /// Πόσες τελειωμένες λέξεις μένουν ανοιχτές για διόρθωση (0 = όλες). Το εφαρμόζει όποιος καλεί τη μηχανή.
@@ -51,6 +53,7 @@ impl Default for Params {
             ortho: -4.5,
             oov: -5.0,
             stretch: -5.0,
+            unseen: 3.0,
             literal: 1.5,
             keep: 0,
             beam: 250,
@@ -121,11 +124,38 @@ pub struct Decoder<'m> {
     marks: Vec<Option<char>>,
     beams: Vec<Vec<Hyp>>,
     ctx: HashMap<(u32, u32), Ctx>,
+    kept: Option<Kept>,
+    /// Τα γράμματα και οι τόνοι της τελευταίας λέξης πριν από το `begin`.
+    old: (Vec<u8>, Vec<Option<char>>),
+}
+
+/// Η πρώτη λέξη της σύνθεσης, όταν ο χρήστης την πείραξε με το ⌫: ως το επόμενο κενό τα γράμματά της δεν διορθώνονται.
+struct Kept {
+    /// Ό,τι έμεινε στην οθόνη μετά το ⌫.
+    seen: Vec<char>,
+    /// Ό,τι έμεινε από τα πλήκτρα που είχαν πατηθεί, αν η οθόνη έδειχνε άλλα γράμματα: κάποιοι σβήνουν χωρίς να κοιτούν.
+    raw: Vec<u8>,
+    /// Μορφή που έσβησε μαζί με τον τόνο της («πώς»): αν υπάρχει και άλλη («πως»), προτιμάται εκείνη.
+    refused: String,
+    /// Τόνοι που είχε διαλέξει ο ίδιος με κράτημα.
+    marks: Vec<Option<char>>,
+}
+
+struct Spelled {
+    score: f32,
+    /// Η πιο πιθανή λέξη με αυτά τα γράμματα.
+    word: Option<String>,
+    /// Αν υπάρχει λέξη που αρχίζει έτσι.
+    starts: bool,
+}
+
+fn low(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
 }
 
 impl<'m> Decoder<'m> {
     pub fn new(m: &'m Model, p: Params, greek_layout: bool) -> Self {
-        let mut d = Decoder { m, p, user: Default::default(), greek: greek_layout, before: (BOS, BOS), hist: vec![], touches: vec![], marks: vec![], beams: vec![], ctx: HashMap::new() };
+        let mut d = Decoder { m, p, user: Default::default(), greek: greek_layout, before: (BOS, BOS), hist: vec![], touches: vec![], marks: vec![], beams: vec![], ctx: HashMap::new(), kept: None, old: Default::default() };
         d.reset();
         d
     }
@@ -156,7 +186,98 @@ impl<'m> Decoder<'m> {
             }
         }
         self.before = c;
+        self.kept = None;
+        let (a, b) = self.raw_word();
+        self.old = ((a..b).map(|i| self.key(i)).collect(), self.marks[a..b].to_vec());
         self.reset();
+    }
+
+    /// Αμέσως μετά το `begin`, ή μετά από `backspace` στην ίδια λέξη.
+    pub fn keep(&mut self, seen: &str, raw: &str, refused: &str) {
+        let raw = word_keys(&raw.to_lowercase());
+        let seen: Vec<char> = seen.chars().collect();
+        let (keys, marks) = std::mem::take(&mut self.old);
+        // Το ς στο τέλος είναι το ίδιο γράμμα με το σ.
+        let same = |(&a, &b): (&u8, &u8)| a == b || self.sigma(a) && self.sigma(b);
+        let marks = if raw.len() == seen.len() && raw.len() <= keys.len() && raw.iter().zip(&keys).all(same) { marks[..raw.len()].to_vec() } else { vec![] };
+        self.kept = Some(Kept { seen, raw, refused: refused.to_lowercase(), marks });
+    }
+
+    /// Πού τελειώνει η λέξη που μένει όπως γράφτηκε.
+    fn kept_end(&self) -> Option<usize> {
+        self.kept.as_ref().map(|_| (0..self.touches.len()).find(|&i| self.key(i) == SPACE).unwrap_or(self.touches.len()))
+    }
+
+    /// Τα γράμματα μένουν όπως πατήθηκαν· μπαίνει μόνο ό,τι δεν πληκτρολογεί κανείς, ο τόνος και το κεφαλαίο ονόματος.
+    fn kept_text(&self, k: &Kept, end: usize) -> String {
+        let n = k.seen.len();
+        if end <= n {
+            return k.seen[..end].iter().collect();
+        }
+        let keys: Vec<u8> = (0..end).map(|i| self.key(i)).collect();
+        let marks = &self.marks[..end];
+        let seen = self.spelled(&keys, marks, &k.refused);
+        let raw = [&k.raw[..], &keys[n..]].concat();
+        if !k.raw.is_empty() && raw != keys && marks[..n].iter().all(|m| m.is_none()) {
+            let marks = [&vec![None; k.raw.len()], &marks[n..]].concat();
+            let other = self.spelled(&raw, &marks, "");
+            if other.score > seen.score + self.p.unseen {
+                return self.dressed(&raw, &marks, &k.seen[..1], other);
+            }
+        }
+        self.dressed(&keys, marks, &k.seen, seen)
+    }
+
+    /// Οι λέξεις με ακριβώς αυτά τα γράμματα.
+    fn spelled(&self, keys: &[u8], marks: &[Option<char>], refused: &str) -> Spelled {
+        let look = Look { m: self.m, u: &self.user };
+        let same = |a: u8, b: u8| a == b || self.sigma(a) && self.sigma(b);
+        let nodes = keys.iter().fold(vec![0], |at, &k| at.iter().flat_map(|&n| look.kids(n)).filter(|&c| same(look.node(c).key, k)).collect());
+        let c = self.context(self.before.0, self.before.1);
+        let ids = nodes.iter().map(|&n| look.node(n)).flat_map(|n| n.words..n.words + n.nwords as u32).map(|i| look.word(i)).filter(|&w| self.allowed(w));
+        let mut words: Vec<(f32, String)> = ids.map(|w| (self.lm(&c, self.before.1, w), self.name(w))).collect();
+        // Οι απόστροφοι είναι κι αυτές διόρθωση: το «well» δεν γίνεται «we'll».
+        words.retain(|w| w.1.chars().count() == keys.len() && w.1.chars().zip(marks).all(|(c, m)| m.is_none_or(|m| m == low(c))));
+        words.sort_by(|a, b| b.0.total_cmp(&a.0));
+        if words.len() > 1 && words[0].1.to_lowercase() == refused && words[1].0 > words[0].0 - 5.0 {
+            words.remove(0);
+        }
+        let lang = self.lang();
+        let start = nodes.iter().map(|&n| self.m.best(look.node(n), &lang) - 3.0).fold(-30.0, f32::max);
+        Spelled { score: words.first().map_or(start, |w| w.0), word: words.into_iter().next().map(|w| w.1), starts: !nodes.is_empty() }
+    }
+
+    fn sigma(&self, k: u8) -> bool {
+        self.greek && (k == b's' - b'a' || k == b'w' - b'a')
+    }
+
+    /// Βάζει τόνο και κεφαλαίο στα γράμματα που πατήθηκαν.
+    fn dressed(&self, keys: &[u8], marks: &[Option<char>], seen: &[char], w: Spelled) -> String {
+        let end = keys.len();
+        let mut plain: Vec<char> = keys.iter().zip(marks).map(|(&k, m)| m.unwrap_or(key_char(k, self.greek))).collect();
+        for (i, c) in plain.iter_mut().enumerate().filter(|x| self.sigma(keys[x.0])) {
+            *c = if i + 1 == end { 'ς' } else { 'σ' };
+        }
+        let mut out: Vec<char> = if let Some(w) = w.word {
+            w.chars().collect()
+        } else if !self.greek || marks.iter().any(|m| m.is_some()) {
+            plain
+        } else if w.starts {
+            // Μισή λέξη: ο τόνος που ήδη φαίνεται δεν αναβοσβήνει.
+            seen.iter().map(|&c| low(c)).enumerate().filter(|x| bare(x.1) != x.1).for_each(|(i, c)| plain[i] = c);
+            plain
+        } else if stretched(keys) && end <= self.touches.len() && (0..end).map(|i| self.key(i)).eq(keys.iter().copied()) {
+            self.stretched_text(&Hist { prev: 0, word: UNK_EL, start: 0, end: end as u32 }).chars().collect()
+        } else {
+            self.m.guess_accent(&plain.iter().collect::<String>()).chars().collect()
+        };
+        if out.last() == Some(&'σ') {
+            out[end - 1] = 'ς';
+        }
+        for (o, _) in out.iter_mut().zip(seen).filter(|x| x.1.is_uppercase()) {
+            *o = o.to_uppercase().next().unwrap_or(*o);
+        }
+        out.into_iter().collect()
     }
 
     /// Ξαναδιαβάζει τα ίδια αγγίγματα, π.χ. αφού μάθει μια λέξη.
@@ -306,6 +427,16 @@ impl<'m> Decoder<'m> {
         self.marks.push(mark);
         let mut lp = self.touch_lp(x, y);
         let near = nearest(x, y);
+        let mark = mark.or(self.kept.as_ref().and_then(|k| *k.marks.get(t as usize)?));
+        *self.marks.last_mut().unwrap() = mark;
+        if near == SPACE && t > 0 && self.kept_end() == Some(t as usize) {
+            let text = self.kept_text(self.kept.as_ref().unwrap(), t as usize);
+            let word = self.user.find(m, &text).unwrap_or(if self.greek { UNK_EL } else { UNK_EN });
+            self.hist.push(Hist { prev: 0, word, start: 0, end: t });
+            let f = p.alpha * m.best(&m.nodes[0], &self.lang());
+            self.beams.push(vec![Hyp { score: 0.0, f, node: 0, c2: self.before.1, c1: word, hist: self.hist.len() as u32 - 1, start: t + 1, from: 0, pend: NONE, a: 26, b: 26, lit: true }]);
+            return;
+        }
         let run = if near == SPACE { 0 } else { (0..=t as usize).rev().take_while(|&i| self.key(i) == near).count() };
         let held = if run >= 3 { self.held(run) } else { vec![] };
         if run > 3 && !held.is_empty() {
@@ -669,6 +800,14 @@ impl<'m> Decoder<'m> {
                 }
             }
         }
+        if let (Some(k), true) = (&self.kept, t > 0 && self.kept_end() == Some(t as usize)) {
+            // Η διόρθωση μένει στην μπάρα, για όποιον τη θέλει.
+            let text = self.kept_text(k, t as usize);
+            out.retain(|ws| ws.len() > 1 || ws.iter().any(|w| w.text != text));
+            let known = self.user.find(self.m, &text).is_some();
+            out.insert(0, vec![Word { text, touches: (0, t as usize), known }]);
+            out.truncate(n);
+        }
         if out.is_empty() {
             out.push(vec![Word { text: self.literal(0, t as usize), touches: (0, t as usize), known: false }]);
         }
@@ -685,6 +824,7 @@ impl<'m> Decoder<'m> {
         let c1 = id(n - 1);
         let c2 = if n > 1 { id(n - 2) } else { self.before.1 };
         self.before = (c2, c1);
+        self.kept = None;
         self.touches.drain(..ws[n].touches.0);
         self.marks.drain(..ws[n].touches.0);
         self.replay();
@@ -832,6 +972,9 @@ impl<'m> Decoder<'m> {
     fn word(&self, h: &Hist) -> Word {
         let known = h.word >= FIRST_WORD;
         let (a, b) = (h.start as usize, h.end as usize);
+        if let (Some(k), true) = (&self.kept, a == 0 && b < self.touches.len() && self.kept_end() == Some(b)) {
+            return Word { text: self.kept_text(k, b), touches: (a, b), known };
+        }
         let text = if known {
             self.name(h.word)
         } else {

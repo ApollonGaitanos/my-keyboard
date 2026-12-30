@@ -278,3 +278,62 @@ fn stretched_words_are_not_learned() {
     d.user = Rc::new(u);
     assert_eq!(typed(&mut d, "ελαααα"), "Έλαααα");
 }
+
+/// Μετά το ⌫ μένουν τα γράμματα του χρήστη. Η διόρθωση υπάρχει μόνο στην μπάρα.
+#[test]
+fn hand_fixed_words_keep_their_letters() {
+    let m = model();
+    let on = |d: &mut Decoder, before: &str, seen: &str, raw: &str, refused: &str, rest: &str| {
+        d.begin(before);
+        d.keep(seen, raw, refused);
+        let s: String = seen.to_lowercase().chars().collect();
+        typed(d, &(s + rest))
+    };
+    let mut d = Decoder::new(&m, Params::default(), false);
+    for (seen, rest, want) in [("t", "eh", "teh"), ("et", "v", "etv"), ("w", "ell", "well"), ("d", "ont", "dont"), ("th", "e qick", "the quick"), ("te", "h is", "teh is")] {
+        assert_eq!(on(&mut d, "", seen, seen, "", rest).to_lowercase(), want);
+    }
+    assert_eq!(on(&mut d, "", "t", "t", "", "eh"), "teh");
+    assert!(d.bar().iter().any(|c| c.label == "the"), "{:?}", d.bar());
+    d.set_greek(true);
+    for (seen, raw, rest, want) in [
+        ("καλημ", "καλημ", "ερα τι κανεισ", "καλημέρα τι κάνεις"),
+        // Η οθόνη έδειχνε άλλα γράμματα από τα πλήκτρα.
+        ("καλημέρ", "καλημ", "ερα", "καλημέρα"),
+        ("τ", "γ", "ια", "για"),
+        // Σβήστηκαν όλα τα πλήκτρα: μετρά μόνο ό,τι φαίνεται.
+        ("ό", "", "σο", "όσο"),
+        // Χωρίς νέο γράμμα μένει ακριβώς ό,τι φαίνεται.
+        ("άλλα", "αλλα", "", "άλλα"),
+        ("αλλά", "αλλα", " ", "αλλά"),
+        ("Σάββα", "σαββα", "το", "Σάββατο"),
+        ("ςφδ", "ςφδ", "γκ", "σφδγκ"),
+        ("τι", "τι", "ςβ", "τισβ"),
+    ] {
+        assert_eq!(on(&mut d, "", seen, raw, "", rest), want);
+    }
+    let one = on(&mut d, "", "αλλ", "αλλ", "", "α");
+    let two = on(&mut d, "", "αλλ", "αλλ", &one, "α");
+    assert_eq!(on(&mut d, "", "αλλ", "αλλ", &two, "α"), one);
+    assert_ne!(one, two);
+    // Όσες λέξεις κλείνουν μπροστά, η επόμενη διορθώνεται κανονικά.
+    on(&mut d, "", "καλημ", "καλημ", "", "ερα τι κανεισ");
+    d.freeze(1);
+    assert_eq!(d.text(), "τι κάνεις");
+}
+
+/// Ο τόνος που διάλεξε με κράτημα δεν χάνεται όταν σβήσει το γράμμα που ξέφυγε μετά.
+#[test]
+fn chosen_accent_survives_backspace() {
+    let m = model();
+    let mut d = Decoder::new(&m, Params::default(), true);
+    for (head, c, tail, seen, raw, rest, want) in [("πο", 'ό', "τς", "πότ", "ποτ", "ποτε", "πότε"), ("ποτε", 'έ', "ς", "ποτέ", "ποτε", "ποτε", "ποτέ"), ("ποτε", 'έ', "ς", "ποτ", "ποτ", "ποτ", "ποτ")] {
+        d.begin("");
+        typed(&mut d, head);
+        d.accent(c);
+        typed(&mut d, tail);
+        d.begin("");
+        d.keep(seen, raw, "");
+        assert_eq!(typed(&mut d, rest), want);
+    }
+}

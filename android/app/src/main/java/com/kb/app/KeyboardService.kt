@@ -87,11 +87,19 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
     private var selected = false
 
     /** Τι έκανε το τελευταίο άγγιγμα, για να αναιρείται σωστά όταν γίνει κράτημα ή σύρσιμο. */
-    private enum class Last { TOUCH, TEXT, SWALLOWED, DOT }
+    private enum class Last { TOUCH, TEXT, SWALLOWED, DOT, NOTHING }
     private var last = Last.TOUCH
     private val later = Handler(Looper.getMainLooper())
 
     private lateinit var prefs: Prefs
+    /**
+     * Λέξη που πείραξε ο χρήστης με το ⌫: στην οθόνη έμεινε το [seen], ως τη θέση [at], και από τα πλήκτρα που είχε πατήσει το [raw].
+     * Πριν ήταν [was], αν είχε τα γράμματα που πάτησε· το [refused] έσβησε μαζί με τον τόνο του.
+     */
+    private class Kept(val seen: String, val raw: String, val at: Int, val was: String = "", val refused: String = "")
+    private var kept: Kept? = null
+    /** Αν η πρώτη λέξη της σύνθεσης είναι τέτοια. */
+    private var keeping = false
     /** Όσα έσβησε το τελευταίο ⌫, για να επιστρέψουν αν γίνει σύρσιμο. */
     private var erased = ""
     /** Κείμενο πριν τον κέρσορα και θέση του, όσο διαρκεί το σύρσιμο από το ⌫. */
@@ -350,6 +358,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
         caps.clear()
         words = emptyList()
         shown = ""
+        keeping = false
     }
 
     private fun sync() {
@@ -445,6 +454,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
         val ic = currentInputConnection ?: return
         val before = tail
         Engine.freeze(n)
+        keeping = false
         repeat(drop) { spaces.removeAt(0) }
         val c = caps.filter { it >= drop }.map { it - drop }
         caps.clear()
@@ -490,9 +500,8 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
             }
             reopen()
         } else if (space && spaces.last()) {
-            if (!prefs.get(Prefs.DOT)) return
             // Διπλό space = τελεία, όταν σηκωθεί το δάχτυλο: μπορεί να είναι αρχή συρσίματος.
-            last = Last.DOT
+            last = if (prefs.get(Prefs.DOT)) Last.DOT else Last.NOTHING
             return
         }
         autoSpace = false
@@ -549,17 +558,57 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
     /** Αν ο κέρσορας είναι στο τέλος λέξης, η λέξη ξαναμπαίνει στη σύνθεση. */
     private fun reopen() {
         val w = tail.takeLastWhile { it.isLetter() }
-        if (w.isEmpty() || w.length > 20 || w.any { (it.code >= 0x370) != greek }) return
-        val at = w.map { center(it) ?: return }
+        if (w.isEmpty() || w.length > 20 || w.any { (it.code >= 0x370) != greek || center(it) == null }) return
+        val byHand = kept?.takeIf { it.seen == w && it.at == cursor }
         edited(-w.length)
         tail = tail.dropLast(w.length)
         currentInputConnection?.deleteSurroundingText(w.length, 0)
+        compose(w, byHand)
+    }
+
+    /** Ξαναπατά τα γράμματα μιας λέξης που υπάρχει ήδη. */
+    private fun compose(w: String, byHand: Kept?) {
         Engine.begin(tail)
-        for ((i, p) in at.withIndex()) {
-            if (w[i].isUpperCase()) caps += i
+        keeping = byHand != null
+        if (byHand != null) Engine.keep(w, byHand.raw, byHand.refused)
+        for ((i, c) in w.withIndex()) {
+            val p = center(c) ?: continue
+            if (c.isUpperCase()) caps += i
             spaces += false
             Engine.touch(p.first, p.second)
         }
+    }
+
+    private fun lastWord(s: String) = s.takeLastWhile { it.isLetter() }
+    /** Αν η τελευταία λέξη έχει απόστροφο («don't»): η μηχανή τον βάζει μόνη της, οπότε γράμματα και πατήματα δεν ταιριάζουν. */
+    private fun apostrophe(s: String) = s.takeLastWhile { it.isLetter() || it in "'’" }.any { !it.isLetter() }
+    private fun letters(s: String) = s.lowercase().map(::bare).joinToString("").replace('ς', 'σ')
+
+    /** Τα πλήκτρα που πατήθηκαν για την τελευταία λέξη της σύνθεσης. */
+    private fun pressed(): String {
+        // Η μηχανή στέλνει το ωμό κείμενο μόνο όταν διαφέρει από αυτό που φαίνεται.
+        val raw = view.chips.find { it.kind == 'r' }?.label
+        val k = kept
+        if (k != null && keeping && words.size == 1) return k.raw + (raw ?: shown.trimEnd()).drop(k.seen.length)
+        return raw?.takeLast(words.last().let { it.to - it.from }) ?: lastWord(shown.trimEnd())
+    }
+
+    /** Το ⌫ έσβησε κάτι από κείμενο που έχει κλειδώσει: αν συνεχιστεί η λέξη στο τέλος του, δεν διορθώνεται. */
+    private fun keepTail() {
+        kept = lastWord(tail).takeIf { it.isNotEmpty() && !prefs.get(Prefs.UNDO) }?.let { Kept(it, it, cursor) }
+    }
+
+    /** Το ⌫ θα αφήσει το [want] στη σύνθεση. */
+    private fun fixed(want: String): Kept? {
+        val now = lastWord(want)
+        if (prefs.get(Prefs.UNDO) || now.isEmpty() || apostrophe(want)) return null
+        val old = lastWord(shown)
+        val before = kept?.takeIf { keeping && words.size == 1 }
+        val raw = pressed()
+        val was = if (before != null && before.seen == old) before.was else old.ifEmpty { now }.takeIf { letters(it) == letters(raw) } ?: ""
+        // Αν έσβησε και ο τόνος («πώς») και ξαναγράψει τα ίδια γράμματα, μάλλον ήθελε το άλλο («πως»).
+        val refused = if (was.drop(now.length).lowercase().any { bare(it) != it }) was else before?.refused ?: ""
+        return Kept(now, if (old.isEmpty()) raw else raw.dropLast(1), cursor - 1, was, refused)
     }
 
     override fun undoLetter() {
@@ -567,7 +616,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
             Last.TOUCH -> dropTouch()
             Last.TEXT -> backspace()
             Last.SWALLOWED -> autoSpace = true
-            Last.DOT -> Unit
+            Last.DOT, Last.NOTHING -> Unit
         }
         last = Last.SWALLOWED
     }
@@ -639,6 +688,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
         erased = tail.takeLast(n)
         edited(-n)
         tail = tail.dropLast(n)
+        keepTail()
         currentInputConnection?.deleteSurroundingText(n, 0)
         if (tail.isEmpty()) stale = true
         restart()
@@ -648,11 +698,14 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
     private fun eraseShown() {
         val want = shown.dropLast(1)
         erased = shown.takeLast(1)
+        val k = fixed(want)
+        if (k != null && k.seen.all { center(it) != null }) return keep(want, k)
+        kept = null
         spaces.removeAt(spaces.size - 1)
         caps -= spaces.size
         Engine.backspace()
         val chips = parse()
-        if (spaces.isEmpty() || text() == want || prefs.get(Prefs.UNDO)) {
+        if (spaces.isEmpty() || prefs.get(Prefs.UNDO) || text() == want && !apostrophe(want)) {
             view.chips = chips
             show()
             if (spaces.isEmpty()) restart()
@@ -663,13 +716,45 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
         put(want)
         clear()
         learn(before, want.substringBeforeLast(' ', ""), Engine.TYPED)
+        keepTail()
         restart()
+    }
+
+    /** Η λέξη που μένει στο τέλος του [want] είναι ακόμα στη σύνθεση, για να φαίνονται οι προτάσεις, αλλά δεν διορθώνεται πια. */
+    private fun keep(want: String, k: Kept) {
+        val ic = currentInputConnection ?: return
+        val same = keeping && k.seen == want && spaces.size == want.length + 1 && view.chips.none { it.kind == 'r' && letters(it.label) != letters(shown.trimEnd()) }
+        kept = k
+        if (same) {
+            // Η ίδια λέξη, ένα πάτημα λιγότερο.
+            spaces.removeAt(spaces.size - 1)
+            caps -= spaces.size
+            Engine.backspace()
+            Engine.keep(k.seen, k.raw, k.refused)
+            return show()
+        }
+        val head = want.dropLast(k.seen.length)
+        val before = tail
+        val old = shown
+        ic.beginBatchEdit()
+        if (head.isNotEmpty()) put(head)
+        clear()
+        if (head.isEmpty()) shown = old else learn(before, head, Engine.TYPED)
+        compose(k.seen, k)
+        show()
+        ic.endBatchEdit()
     }
 
     override fun selectWords(n: Int) {
         val ic = currentInputConnection ?: return
         if (swipe == null) {
-            if (spaces.isNotEmpty()) finish()
+            if (spaces.isNotEmpty()) {
+                // Η τελευταία λέξη είναι μισή ή θα σβηστεί: δεν είναι για μάθημα.
+                val before = tail
+                val s = shown
+                put(s)
+                learn(before, s.substringBeforeLast(' ', ""), Engine.TYPED)
+            }
             clear()
             if (erased.isNotEmpty()) put(erased)
             erased = ""
