@@ -19,7 +19,8 @@
 
 `ANDROID_HOME=… NDK_BIN=…/toolchains/llvm/prebuilt/linux-x86_64/bin android/build.sh assembleRelease`
 Οι ρυθμίσεις ορίζονται όλες στο `Prefs.kt` και οι οθόνες τους χτίζονται από εκεί. Το `MainActivity.kt` είναι η αρχική και το `Page.kt` ό,τι έχουν
-κοινό οι οθόνες, μαζί με τις κατηγορίες των ρυθμίσεων. Το `ColorsActivity.kt` είναι τα χρώματα, το `Palette.kt` πώς βγαίνουν (και από το wallpaper)
+κοινό οι οθόνες, μαζί με τις κατηγορίες των ρυθμίσεων. Το `ColorsActivity.kt` είναι τα θέματα, το `LookActivity.kt` φτιάχνει
+δικό σου, και το `Palette.kt` έχει τα 20 έτοιμα: γράφεται η μία όψη, φωτεινή ή σκούρα, και η άλλη βγαίνει με τα χρώματα ανάποδα (`reversed`),
 και το `WordsActivity.kt` το προσωπικό λεξικό. Οι οθόνες χρησιμοποιούν τα Material Components και τα εικονίδια Material Symbols της Google
 ([άδεια Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0))· το ίδιο το πληκτρολόγιο ζωγραφίζεται χωρίς βιβλιοθήκες. Διορθώνονται ακόμα μόνο οι 2 τελευταίες λέξεις (`Params.keep`):
 στη μέτρηση `eval … dev … quick=1 keep=2` η ακρίβεια είναι ίδια με το χωρίς όριο.

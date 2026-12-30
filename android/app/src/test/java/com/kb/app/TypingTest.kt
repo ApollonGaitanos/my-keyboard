@@ -653,7 +653,7 @@ class TypingTest {
         open()
         type("καλημερα τι")
         shot("borderless")
-        Prefs(s).set(Prefs.BACK, 0xFF241017.toInt()); Prefs(s).set(Prefs.KEYS, 0xFF43212D.toInt()); Prefs(s).set(Prefs.HIT, 0xFFD14D72.toInt())
+        Prefs(s).set(Prefs.THEME, 2); Prefs(s).look = "wine"
         open()
         type("καλημερα τι")
         shot("borderless-wine")
@@ -663,7 +663,8 @@ class TypingTest {
         shot("wine")
         assertTrue("σκούρο φόντο, άρα άσπρα κουμπιά κάτω", v.night)
         // Ένα χρώμα με ανάποδη φωτεινότητα από το θέμα διαβάζεται.
-        Prefs(s).set(Prefs.BACK, 0xFFF6DDE3.toInt()); Prefs(s).set(Prefs.KEYS, 0xFF202020.toInt()); Prefs(s).set(Prefs.HIT, 0xFFFFE66D.toInt())
+        val odd = Shades(0xFFF6DDE3.toInt(), 0xFF202020.toInt(), 0xFFFFE66D.toInt())
+        Prefs(s).looks = listOf(Look("odd", "Παράξενο", odd, odd)); Prefs(s).look = "odd"
         open()
         type("καλημερα τι")
         slide(center('ι')!!.first, 0, -.0f, "odd")
@@ -696,9 +697,118 @@ class TypingTest {
         return null
     }
 
+    private fun Shades.hex() = list.joinToString(" ") { "%06X".format(it and 0xFFFFFF) }
+    private fun contrast(a: Int, b: Int): Double {
+        val (x, y) = listOf(a, b).map { android.graphics.Color.luminance(it) + .05 }
+        return maxOf(x, y) / minOf(x, y)
+    }
+
     @Test fun colorsScreen() {
-        val a = screen(ColorsActivity::class.java, "colors", 2200)
+        val p = Prefs(s)
+        p.looks = listOf(Look("a", "Δικό μου 1", Shades(0xFFE0F0FF.toInt(), -1, 0xFFAA3300.toInt())))
+        p.look = "sand"
+        val a = screen(ColorsActivity::class.java, "colors", 3700)
         assertTrue(find<KeyboardView>(a.window.decorView) != null)
+        val seen = texts(a.window.decorView)
+        for (l in Look.READY) assertTrue("λείπει: ${l.name}", l.name in seen)
+        val views = all(a.window.decorView)
+        views.first { it.contentDescription == "Μέντα" }.performClick()
+        assertEquals("mint", p.look)
+        views.first { it.contentDescription == "Δικό μου 1" }.performClick()
+        assertEquals("a", p.look)
+        assertTrue("Επεξεργασία: Δικό μου 1" in texts(a.window.decorView))
+    }
+
+    /** Κάθε θέμα έχει μια φωτεινή και μια σκούρα όψη, και διαβάζεται και στις δύο. */
+    @Test fun themesWorkBothWays() {
+        assertEquals(20, Look.READY.size)
+        assertEquals(20, Look.READY.map { it.id }.toSet().size)
+        val w = 1080; val h = 560
+        val sheet = Bitmap.createBitmap(w * 4 / 2, h * 10 / 2, Bitmap.Config.ARGB_8888)
+        val c = Canvas(sheet).apply { scale(.5f, .5f) }
+        for ((i, l) in Look.READY.withIndex()) for (night in listOf(false, true)) {
+            val x = l.side(night)
+            val k = Palette.of(x)
+            assertEquals("${l.name} $night: ${x.hex()}", night, dark(x.back))
+            assertEquals("${l.name} $night: ${x.hex()}", night, dark(x.keys))
+            assertTrue("${l.name} $night, τονισμός: ${x.hex()}", contrast(x.hit, x.keys) > 2.5 && contrast(x.hit, x.back) > 2.5)
+            assertTrue("${l.name} $night, πλήκτρα: ${x.hex()}", contrast(x.keys, x.back) > 1.05)
+            Prefs(s).set(Prefs.THEME, if (night) 2 else 1); Prefs(s).look = l.id
+            open()
+            assertEquals(k.hit, v.hitColor)
+            assertEquals(night, v.night)
+            val at = center('φ')!!
+            v.dispatchTouchEvent(android.view.MotionEvent.obtain(0, 0, android.view.MotionEvent.ACTION_DOWN, at.first * v.width / 10, v.height * .55f, 0))
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(60, java.util.concurrent.TimeUnit.MILLISECONDS)
+            c.save(); c.translate((i % 2 * 2 + if (night) 1 else 0) * w * 1f, (i / 2) * h * 1f); c.clipRect(0, 0, w - 8, h - 8); v.draw(c); c.restore()
+            v.dispatchTouchEvent(android.view.MotionEvent.obtain(0, 60, android.view.MotionEvent.ACTION_CANCEL, 0f, 0f, 0))
+        }
+        File(System.getProperty("shots")!!, "themes.png").outputStream().use { sheet.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    /** Ό,τι χρώμα είχε διαλέξει κανείς ως την 0.7 μένει, σαν θέμα. */
+    @Test fun oldColorsBecomeTheme() {
+        val sp = RuntimeEnvironment.getApplication().getSharedPreferences("kb", 0)
+        fun old(back: Long?, keys: Long?, hit: Long?, phone: Boolean = false): Prefs {
+            sp.edit().clear().apply { back?.let { putInt("backColor", it.toInt()) }; keys?.let { putInt("keyColor", it.toInt()) }; hit?.let { putInt("hitColor", it.toInt()) }; putBoolean("wallpaper", phone) }.commit()
+            return Prefs(s)
+        }
+        assertEquals(Look.BASIC, old(null, null, null).look)
+        assertEquals(Look.PHONE, old(null, null, null, true).look)
+        assertEquals("sand", old(0xFFEDE4D3, 0xFFFFFBF2, 0xFFB9692B).look)
+        assertEquals("black", old(0xFF000000, 0xFF1C1C1E, 0xFF2F80D8).look)
+        // Μόνο ο τονισμός: ισχύει και στα δύο θέματα του κινητού, όπως πριν.
+        old(null, null, 0xFFAA00AA).let { p ->
+            assertEquals("old", p.look)
+            for (n in listOf(false, true)) Palette.of(s, p, "old", n).let { assertEquals(0xFFAA00AA.toInt(), it.hit); assertEquals(Palette.base(s, n, false).back, it.back) }
+        }
+        old(0xFF102030, null, 0xFFAA00AA).let { p ->
+            assertEquals("old", p.look)
+            assertEquals(0xFF102030.toInt(), Palette.of(s, p, "old", true).back)
+            assertTrue(!dark(Palette.of(s, p, "old", false).back))
+            assertEquals(1, Prefs(s).looks.size)
+        }
+    }
+
+    @Test fun ownThemeIsSaved() {
+        val p = Prefs(s)
+        p.set(Prefs.THEME, 1)
+        p.look = "sand"
+        fun open(id: String?) = Robolectric.buildActivity(LookActivity::class.java, android.content.Intent().putExtra("id", id)).setup()
+        fun press(a: android.app.Activity, s: String) = all(a.window.decorView).filterIsInstance<android.widget.TextView>().first { it.text.toString() == s && it.isClickable }.performClick()
+        val c = open(null)
+        screen(c.get().window.decorView, "look", 2300)
+        // Αν κλείσει η οθόνη στη μέση, το μισό θέμα δεν χάνεται.
+        val kept = android.os.Bundle()
+        c.saveInstanceState(kept)
+        val a = Robolectric.buildActivity(LookActivity::class.java, android.content.Intent()).setup(kept).get()
+        press(a, "Αποθήκευση")
+        assertTrue(a.isFinishing)
+        val mine = p.looks.single()
+        assertEquals("Δικό μου 1", mine.name)
+        assertEquals(mine.id, p.look)
+        assertEquals(Look.READY.first { it.id == "sand" }.light, mine.light)
+        // Με νέο αντικείμενο, όπως μετά από ενημέρωση.
+        assertEquals(mine.dark, Prefs(s).looks.single().dark)
+        assertEquals(mine.light.hit, Palette.of(s, Prefs(s)).hit)
+        val again = open(mine.id).get()
+        assertTrue("Διαγραφή" in texts(again.window.decorView))
+    }
+
+    /** Το Android κλείνει την εφαρμογή και ξαναφτιάχνει την οθόνη: οι αριθμοί των κουμπιών ξεκινούν από την αρχή, οι ρυθμίσεις όχι. */
+    @Test fun settingsSurviveRestoredScreen() {
+        val p = Prefs(s)
+        p.set(Prefs.OPEN, 3); p.set(Prefs.PASTE, 1); p.set(Prefs.THEME, 2)
+        val ids = org.robolectric.util.ReflectionHelpers.getStaticField<java.util.concurrent.atomic.AtomicInteger>(android.view.View::class.java, "sNextGeneratedId")
+        val start = ids.get()
+        for (shift in 1..8) {
+            ids.set(start + shift)
+            val kept = android.os.Bundle()
+            Robolectric.buildActivity(SettingsActivity::class.java, android.content.Intent().putExtra("page", 0)).setup().saveInstanceState(kept)
+            ids.set(start)
+            Robolectric.buildActivity(SettingsActivity::class.java, android.content.Intent().putExtra("page", 0)).setup(kept)
+            assertEquals("μετατόπιση $shift", listOf(3, 1, 2), listOf(p.get(Prefs.OPEN), p.get(Prefs.PASTE), p.get(Prefs.THEME)))
+        }
     }
 
     /** Η μπάρα το λέει μία φορά, όχι σε κάθε άνοιγμα. */

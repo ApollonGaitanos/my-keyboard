@@ -21,7 +21,8 @@
         </activity>
         <activity android:name=".SettingsActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".WordsActivity" android:label="Το λεξικό μου" android:exported="false" />
-        <activity android:name=".ColorsActivity" android:label="Χρώματα" android:exported="false" />
+        <activity android:name=".ColorsActivity" android:label="Θέματα" android:exported="false" />
+        <activity android:name=".LookActivity" android:label="Το δικό μου θέμα" android:exported="false" />
         <service
             android:name=".KeyboardService"
             android:exported="true"

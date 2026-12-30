@@ -126,10 +126,8 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
         private set
     val backColor get() = cBack
     val hitColor get() = cHit
-    fun color(t: Prefs.Tint) = when (t) { Prefs.BACK -> cBack; Prefs.KEYS -> cKey; else -> cHit }
 
-    fun apply(p: Prefs) {
-        val c = Palette.of(context, p)
+    fun apply(p: Prefs, c: Palette = Palette.of(context, p)) {
         // Το αν είναι σκούρο το λέει το ίδιο το φόντο, όποιο κι αν είναι το θέμα.
         night = dark(c.back)
         cBack = c.back; cKey = c.keys; cFn = c.fn; cHit = c.hit

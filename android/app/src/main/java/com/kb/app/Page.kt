@@ -67,8 +67,8 @@ abstract class Page : AppCompatActivity() {
      */
     protected fun TextView.accent() = setShadowLayer(4 * dp, 0f, 0f, android.graphics.Color.TRANSPARENT)
 
-    /** [large]: ο τίτλος ξεκινά μεγάλος και μαζεύεται. [test]: με πεδίο δοκιμής από κάτω. */
-    protected fun page(title: String, back: Boolean = true, large: Boolean = true, test: Boolean = true) {
+    /** [large]: ο τίτλος ξεκινά μεγάλος και μαζεύεται. [test]: με πεδίο δοκιμής από κάτω, ή με το [low] στη θέση του. */
+    protected fun page(title: String, back: Boolean = true, large: Boolean = true, test: Boolean = true, low: View? = null) {
         enableEdgeToEdge()
         setContentView(R.layout.page)
         this.title = title
@@ -90,12 +90,13 @@ abstract class Page : AppCompatActivity() {
             tools.setNavigationOnClickListener { onBackPressedDispatcher.onBackPressed() }
         }
         val dock = findViewById<FrameLayout>(R.id.dock)
+        low?.let { dock.removeAllViews(); dock.addView(it) }
         dock.visibility = if (test) View.VISIBLE else View.GONE
         ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.page)) { v, i ->
             val s = i.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            val low = maxOf(s.bottom, i.getInsets(WindowInsetsCompat.Type.ime()).bottom)
+            val end = maxOf(s.bottom, i.getInsets(WindowInsetsCompat.Type.ime()).bottom)
             v.updatePadding(left = s.left, right = s.right)
-            if (test) dock.updatePadding(bottom = low + px(8)) else below(low)
+            if (test) dock.updatePadding(bottom = end + px(8)) else below(end)
             i
         }
     }
@@ -157,18 +158,26 @@ abstract class Page : AppCompatActivity() {
         return sub
     }
 
-    protected fun toggle(t: Prefs.Toggle) {
+    protected fun toggle(t: Prefs.Toggle) = toggle(t.title, t.about, prefs.get(t)) { prefs.set(t, it); refresh() }
+
+    protected fun toggle(title: String, about: String, on: Boolean, done: (Boolean) -> Unit) {
         val sw = MaterialSwitch(this).apply {
-            isChecked = prefs.get(t)
-            contentDescription = t.title
-            setOnCheckedChangeListener { _, on -> prefs.set(t, on); refresh() }
+            isChecked = on
+            contentDescription = title
+            setOnCheckedChangeListener { _, v -> done(v) }
         }
-        row(t.title, t.about, end = sw) { sw.toggle() }
+        row(title, about, end = sw) { sw.toggle() }
     }
 
+    /**
+     * Ενωμένα κουμπιά, ένα πατημένο. Το Android δεν τα θυμάται μόνο του: βρίσκει κάθε κουμπί από έναν αριθμό που αλλάζει,
+     * κι όταν ξανάνοιγε την οθόνη πατούσε άλλο κουμπί και χαλούσε τη ρύθμιση.
+     */
+    protected fun joined() = MaterialButtonToggleGroup(this).apply { isSingleSelection = true; isSelectionRequired = true; isSaveFromParentEnabled = false }
+
     /** Όλες οι επιλογές φαίνονται μαζί, σε ενωμένα κουμπιά. */
-    protected fun choice(c: Prefs.Choice) {
-        val group = MaterialButtonToggleGroup(this).apply { isSingleSelection = true; isSelectionRequired = true }
+    protected fun choice(c: Prefs.Choice, then: () -> Unit = {}) {
+        val group = joined()
         c.short.forEachIndexed { i, s ->
             group.addView(MaterialButton(this, null, M.attr.materialButtonTonalStyle).apply {
                 id = View.generateViewId()
@@ -189,6 +198,7 @@ abstract class Page : AppCompatActivity() {
             prefs.set(c, i)
             sub.text = c.options[i]
             refresh()
+            then()
         }
     }
 

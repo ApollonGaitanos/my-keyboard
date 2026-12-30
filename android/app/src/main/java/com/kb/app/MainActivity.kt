@@ -29,7 +29,7 @@ class MainActivity : Page() {
         col.addView(setup, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(12) })
         group {
             Prefs.PAGES.forEachIndexed { i, p -> row(p.title, p.about, p.icon) { startActivity(Intent(this, SettingsActivity::class.java).putExtra("page", i)) } }
-            row("Χρώματα", "Έτοιμοι συνδυασμοί ή δικά σου", R.drawable.ic_palette) { startActivity(Intent(this, ColorsActivity::class.java)) }
+            row("Θέματα", "Χρώματα για φωτεινό και σκούρο, ή δικά σου", R.drawable.ic_palette) { startActivity(Intent(this, ColorsActivity::class.java)) }
         }
         group {
             words = row("Το λεξικό μου", "Φορτώνει…", R.drawable.ic_dictionary) { startActivity(Intent(this, WordsActivity::class.java)) }

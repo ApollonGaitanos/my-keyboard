@@ -1,9 +1,10 @@
 package com.kb.app
 
 import android.content.Context
+import org.json.JSONArray
 
 /** Όλες οι ρυθμίσεις, με τις προεπιλογές τους. Η οθόνη ρυθμίσεων χτίζεται από αυτές τις λίστες. */
-class Prefs(ctx: Context) {
+class Prefs(private val ctx: Context) {
     private val sp = ctx.getSharedPreferences("kb", Context.MODE_PRIVATE)
 
     class Toggle(val key: String, val title: String, val about: String, val default: Boolean)
@@ -11,7 +12,6 @@ class Prefs(ctx: Context) {
     class Choice(val key: String, val title: String, val options: List<String>, val short: List<String>, val default: Int)
     /** Αριθμός. Το [old] μεταφράζει την επιλογή που είχε ο χρήστης πριν την 0.6. */
     class Range(val key: String, val title: String, val about: String, val min: Int, val max: Int, val step: Int, val default: Int, val old: Pair<String, List<Int>>? = null, val show: (Int) -> String)
-    class Tint(val key: String, val title: String)
     /** Μια γραμμή που ανοίγει κάτι δικό της. */
     class Open(val title: String, val about: String)
     /** Μία κατηγορία στην αρχική, με τις ομάδες της. */
@@ -28,14 +28,24 @@ class Prefs(ctx: Context) {
     }
     fun set(r: Range, v: Int) = sp.edit().putInt(r.key, v.coerceIn(r.min, r.max)).apply()
 
-    /** null = το χρώμα του θέματος. */
-    fun get(t: Tint): Int? = if (sp.contains(t.key)) sp.getInt(t.key, 0) or OPAQUE else null
-    fun set(t: Tint, c: Int?) = sp.edit().apply { if (c == null) remove(t.key) else putInt(t.key, c or OPAQUE) }.apply()
+    /** Το θέμα που διάλεξε ο χρήστης: ένα από τα [Look.READY], ένα δικό του, ή [Look.BASIC] και [Look.PHONE]. */
+    var look: String
+        get() = sp.getString("look", null) ?: before()
+        set(v) = sp.edit().putString("look", v).apply()
 
-    /** Χρώματα από το wallpaper του κινητού. */
-    var wallpaper: Boolean
-        get() = sp.getBoolean("wallpaper", false)
-        set(v) = sp.edit().putBoolean("wallpaper", v).apply()
+    /** Τα θέματα που έφτιαξε ο ίδιος. */
+    var looks: List<Look>
+        get() = JSONArray(sp.getString("looks", "[]")).let { a -> List(a.length()) { Look.of(a.getJSONObject(it)) } }
+        set(v) = sp.edit().putString("looks", JSONArray(v.map { it.json() }).toString()).apply()
+
+    /** Μία φορά: τα χρώματα που είχαν οριστεί πριν την 0.8 γίνονται θέμα, για να μη χαθούν. */
+    private fun before(): String {
+        fun tint(key: String) = if (sp.contains(key)) sp.getInt(key, 0) or OPAQUE else null
+        val phone = sp.getBoolean("wallpaper", false)
+        val l = Palette.before(ctx, tint("backColor"), tint("keyColor"), tint("hitColor"), phone)
+        if (l != null && l !in Look.READY) looks = looks.filter { it.id != l.id } + l
+        return (l?.id ?: if (phone) Look.PHONE else Look.BASIC).also { look = it }
+    }
 
     var greek: Boolean
         get() = sp.getBoolean("greek", true)
@@ -65,7 +75,7 @@ class Prefs(ctx: Context) {
         private const val OPAQUE = 0xFF shl 24
         private fun percent(off: String) = { v: Int -> if (v == 0) off else "$v%" }
 
-        val THEME = Choice("theme", "Θέμα", listOf("Όπως το κινητό", "Φωτεινό", "Σκούρο"), listOf("Αυτόματο", "Φωτεινό", "Σκούρο"), 0)
+        val THEME = Choice("theme", "Φωτεινό ή σκούρο", listOf("Όπως το κινητό", "Φωτεινό", "Σκούρο"), listOf("Αυτόματο", "Φωτεινό", "Σκούρο"), 0)
         val OPEN = Choice("open", "Πόσες λέξεις μπορεί να αλλάξει", listOf("Μόνο την τελευταία", "Τις 2 τελευταίες", "Τις 3 τελευταίες", "Τις 5 τελευταίες"), listOf("1", "2", "3", "5"), 1)
         val PASTE = Choice("paste", "Κουμπί επικόλλησης", listOf("Χωρίς κουμπί", "Αριστερά στην μπάρα", "Δεξιά στην μπάρα"), listOf("Χωρίς", "Αριστερά", "Δεξιά"), 2)
 
@@ -74,10 +84,6 @@ class Prefs(ctx: Context) {
         val HOLD = Range("holdMs", "Χρόνος για κράτημα", "Πόσο κρατάς ένα πλήκτρο για τόνο ή σύμβολο", 100, 800, 10, 300, "hold" to listOf(220, 300, 420)) { "$it ms" }
         val HAPTIC = Range("buzz", "Δόνηση", "", 0, 100, 5, 60, "haptic" to listOf(0, 30, 60), percent("Κλειστή"))
         val SOUND = Range("sound", "Ήχος", "Στο αθόρυβο δεν ακούγεται", 0, 100, 5, 40, null, percent("Κλειστός"))
-
-        val BACK = Tint("backColor", "Φόντο")
-        val KEYS = Tint("keyColor", "Πλήκτρα")
-        val HIT = Tint("hitColor", "Τονισμός")
 
         val RESIZE = Open("Ύψος πληκτρολογίου", "Σύρε το πάνω ή κάτω όσο θέλεις")
 
@@ -104,9 +110,9 @@ class Prefs(ctx: Context) {
                 "Στίξη και κεφαλαία" to listOf(SPACE, DOT, CAPS),
                 "Επικόλληση" to listOf(CLIP, PASTE),
             )),
-            Section("Εμφάνιση", "Ύψος, θέμα, πλήκτρα και κινήσεις", R.drawable.ic_tune, listOf(
+            Section("Εμφάνιση", "Ύψος, πλήκτρα και κινήσεις", R.drawable.ic_tune, listOf(
                 "Μέγεθος" to listOf(RESIZE, NUMBERS, EMOJI),
-                "Πλήκτρα" to listOf(THEME, BORDERS, HINTS, BUBBLE),
+                "Πλήκτρα" to listOf(BORDERS, HINTS, BUBBLE),
                 "Κινήσεις" to listOf(ANIMATE, TEXT),
             )),
             Section("Αφή και ήχος", "Δόνηση, ήχος και χρόνος για κράτημα", R.drawable.ic_vibration, listOf(

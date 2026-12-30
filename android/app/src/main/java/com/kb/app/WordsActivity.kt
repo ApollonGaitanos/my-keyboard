@@ -84,7 +84,7 @@ class WordsActivity : Page() {
             compoundDrawablePadding = px(14)
             addTextChangedListener { show() }
         }
-        tabs = MaterialButtonToggleGroup(this).apply { isSingleSelection = true; isSelectionRequired = true }
+        tabs = joined()
         for (g in listOf(true, false)) tabs.addView(MaterialButton(this, null, M.attr.materialButtonTonalStyle).apply {
             id = View.generateViewId()
             isCheckable = true
