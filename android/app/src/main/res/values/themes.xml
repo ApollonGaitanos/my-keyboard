@@ -1,0 +1,20 @@
+<resources>
+    <!-- Χωρίς χρώματα από το κινητό (πριν το Android 12) μένει το μπλε του εικονιδίου. -->
+    <style name="App" parent="Theme.Material3Expressive.DayNight.NoActionBar">
+        <item name="bottomSheetDialogTheme">@style/Sheet</item>
+        <item name="colorPrimary">@color/primary</item>
+        <item name="colorOnPrimary">@color/on_primary</item>
+        <item name="colorPrimaryContainer">@color/primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/on_primary_container</item>
+        <item name="colorSecondaryContainer">@color/primary_container</item>
+        <item name="colorOnSecondaryContainer">@color/on_primary_container</item>
+    </style>
+    <!-- Το παράθυρο του χρώματος φτάνει ως κάτω και αφήνει τα εικονίδια του κινητού όπως ήταν. -->
+    <style name="Sheet" parent="ThemeOverlay.Material3.BottomSheetDialog">
+        <item name="enableEdgeToEdge">true</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">?attr/isLightTheme</item>
+        <item name="android:windowLightNavigationBar">?attr/isLightTheme</item>
+    </style>
+</resources>

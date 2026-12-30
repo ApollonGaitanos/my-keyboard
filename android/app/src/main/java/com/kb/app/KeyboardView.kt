@@ -3,7 +3,6 @@ package com.kb.app
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -22,8 +21,6 @@ import kotlin.math.roundToInt
 
 /** Ύψος σειράς στις μονάδες της μηχανής (πλάτος πλήκτρου = 1). */
 const val ROW = 1.45f
-
-const val DEFAULT_HIT = 0xFF2F80D8.toInt()
 
 class Chip(val kind: Char, val label: String, val full: String)
 
@@ -132,16 +129,10 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
     fun color(t: Prefs.Tint) = when (t) { Prefs.BACK -> cBack; Prefs.KEYS -> cKey; else -> cHit }
 
     fun apply(p: Prefs) {
-        val system = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-        night = when (p.get(Prefs.THEME)) { 1 -> false; 2 -> true; else -> system }
-        val back = p.get(Prefs.BACK)
-        val key = p.get(Prefs.KEYS)
-        // Με δικό του φόντο, το αν είναι σκούρο το λέει το ίδιο το χρώμα.
-        if (back != null) night = dark(back)
-        cBack = back ?: if (night) 0xFF17191C.toInt() else 0xFFE4E7EB.toInt()
-        cKey = key ?: if (back != null) blend(back, -1, if (night) .13f else .75f) else if (night) 0xFF33373D.toInt() else 0xFFFFFFFF.toInt()
-        cFn = if (back == null && key == null) (if (night) 0xFF24272C.toInt() else 0xFFC9CED6.toInt()) else if (night) blend(cBack, cKey, .45f) else blend(cBack, OPAQUE, .12f)
-        cHit = p.get(Prefs.HIT) ?: DEFAULT_HIT
+        val c = Palette.of(context, p)
+        // Το αν είναι σκούρο το λέει το ίδιο το φόντο, όποιο κι αν είναι το θέμα.
+        night = dark(c.back)
+        cBack = c.back; cKey = c.keys; cFn = c.fn; cHit = c.hit
         borders = p.get(Prefs.BORDERS)
         cText = ink(cBack)
         cInk = if (borders) ink(cKey) else cText
@@ -162,7 +153,6 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
         requestLayout()
     }
 
-    private fun dark(c: Int) = Color.luminance(c) < .3f
     private fun ink(on: Int) = if (dark(on)) 0xFFF2F4F6.toInt() else 0xFF15181C.toInt()
     private fun dim(on: Int) = if (dark(on)) blend(on, -1, .6f) else if (Color.luminance(on) > .7f) 0xFF5D6670.toInt() else blend(on, OPAQUE, .65f)
 
@@ -260,11 +250,6 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
     }
 
     private var moving = false
-
-    private fun blend(a: Int, b: Int, t: Float): Int {
-        fun ch(s: Int) = ((a shr s and 255) + ((b shr s and 255) - (a shr s and 255)) * t).toInt() shl s
-        return 0xFF shl 24 or ch(16) or ch(8) or ch(0)
-    }
 
     private fun alpha(c: Int, t: Float) = (c and 0xFFFFFF) or ((c ushr 24) * t).toInt().shl(24)
 

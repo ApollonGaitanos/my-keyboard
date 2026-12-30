@@ -1,0 +1,5 @@
+<resources>
+    <style name="App" parent="Theme.Material3Expressive.DynamicColors.DayNight.NoActionBar">
+        <item name="bottomSheetDialogTheme">@style/Sheet</item>
+    </style>
+</resources>

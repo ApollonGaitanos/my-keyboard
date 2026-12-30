@@ -18,8 +18,10 @@
 ## Android
 
 `ANDROID_HOME=… NDK_BIN=…/toolchains/llvm/prebuilt/linux-x86_64/bin android/build.sh assembleRelease`
-Οι ρυθμίσεις ορίζονται όλες στο `Prefs.kt` και η οθόνη τους (`MainActivity.kt`) χτίζεται από εκεί. Το `ColorsActivity.kt` είναι τα χρώματα
-και το `WordsActivity.kt` το προσωπικό λεξικό. Διορθώνονται ακόμα μόνο οι 2 τελευταίες λέξεις (`Params.keep`):
+Οι ρυθμίσεις ορίζονται όλες στο `Prefs.kt` και οι οθόνες τους χτίζονται από εκεί. Το `MainActivity.kt` είναι η αρχική και το `Page.kt` ό,τι έχουν
+κοινό οι οθόνες, μαζί με τις κατηγορίες των ρυθμίσεων. Το `ColorsActivity.kt` είναι τα χρώματα, το `Palette.kt` πώς βγαίνουν (και από το wallpaper)
+και το `WordsActivity.kt` το προσωπικό λεξικό. Οι οθόνες χρησιμοποιούν τα Material Components και τα εικονίδια Material Symbols της Google
+([άδεια Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0))· το ίδιο το πληκτρολόγιο ζωγραφίζεται χωρίς βιβλιοθήκες. Διορθώνονται ακόμα μόνο οι 2 τελευταίες λέξεις (`Params.keep`):
 στη μέτρηση `eval … dev … quick=1 keep=2` η ακρίβεια είναι ίδια με το χωρίς όριο.
 Το `Strip.kt` αποφασίζει τι δείχνει η μπάρα και πότε αλλάζει, ώστε να μην τρεμοπαίζει. Το `EmojiPanel.kt` είναι η λίστα
 των emoji· τα σύμβολα είναι στο `res/raw/emoji.txt`, από το πακέτο unicode-emoji-json (MIT).

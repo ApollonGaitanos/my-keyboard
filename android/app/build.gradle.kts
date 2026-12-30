@@ -17,8 +17,8 @@ android {
         applicationId = "com.kb.app"
         minSdk = 28
         targetSdk = 34
-        versionCode = (findProperty("code") as String?)?.toInt() ?: 6
-        versionName = "0.6"
+        versionCode = (findProperty("code") as String?)?.toInt() ?: 7
+        versionName = "0.7"
         // Από πού ενημερώνεται. Με -Pupdates=http://… δοκιμάζεται σε τοπικό διακομιστή.
         val updates = findProperty("updates") as String? ?: "https://github.com/ApollonGaitanos/my-keyboard/releases/latest/download/"
         buildConfigField("String", "UPDATES", "\"$updates\"")
@@ -36,7 +36,10 @@ android {
     }
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // Χωρίς αυτό, η βιβλιοθήκη των ρυθμίσεων μεγαλώνει το APK κατά 10 MB.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "keep.pro")
             signingConfig = signingConfigs.getByName("own")
         }
     }
@@ -60,6 +63,8 @@ android {
 }
 
 dependencies {
+    // Μόνο για τις οθόνες ρυθμίσεων· το ίδιο το πληκτρολόγιο ζωγραφίζεται χωρίς βιβλιοθήκες.
+    implementation("com.google.android.material:material:1.14.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
 }

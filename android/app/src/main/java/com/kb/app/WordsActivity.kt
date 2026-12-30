@@ -1,112 +1,132 @@
 package com.kb.app
 
-import android.app.Activity
-import android.app.AlertDialog
-import android.graphics.Typeface
 import android.os.Bundle
-import android.text.Editable
 import android.text.InputType
-import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.BaseAdapter
-import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ListView
 import android.widget.TextView
+import androidx.coordinatorlayout.widget.CoordinatorLayout
+import androidx.core.view.updatePadding
+import androidx.core.widget.addTextChangedListener
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.R as M
+import com.google.android.material.appbar.AppBarLayout
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.button.MaterialButtonToggleGroup
+import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
+import com.google.android.material.snackbar.Snackbar
 import java.text.Collator
 import java.util.Locale
 
 /** Το προσωπικό λεξικό: χωριστά ελληνικά και αγγλικά, με αναζήτηση και ένα γράμμα πάνω από κάθε ομάδα. */
-class WordsActivity : Activity() {
-    private val pad by lazy { (16 * resources.displayMetrics.density).toInt() }
-    private val plainText = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+class WordsActivity : Page() {
+    class Row(val head: Boolean, val text: String, val first: Boolean = false, val last: Boolean = false)
+
+    private val quiet = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
     private lateinit var search: EditText
-    private lateinit var tabs: List<TextView>
+    private lateinit var tabs: MaterialButtonToggleGroup
     private lateinit var empty: TextView
+    private lateinit var list: RecyclerView
+    private lateinit var plus: ExtendedFloatingActionButton
     private var greek = true
     private var all = emptyList<String>()
+    var rows = emptyList<Row>()
+        private set
 
-    /** Γράμμα-επικεφαλίδα (true) ή λέξη. */
-    private var rows = emptyList<Pair<Boolean, String>>()
+    private class Hold(v: View, val text: TextView, val bin: MaterialButton?) : RecyclerView.ViewHolder(v)
 
-    private val list = object : BaseAdapter() {
-        override fun getCount() = rows.size
-        override fun getItem(i: Int) = rows[i]
-        override fun getItemId(i: Int) = i.toLong()
-        override fun getViewTypeCount() = 2
-        override fun getItemViewType(i: Int) = if (rows[i].first) 0 else 1
-        override fun isEnabled(i: Int) = !rows[i].first
-        override fun areAllItemsEnabled() = false
-        override fun getView(i: Int, old: View?, parent: ViewGroup): View {
-            val (head, s) = rows[i]
-            val v = old as? TextView ?: TextView(this@WordsActivity).apply {
-                if (head) {
-                    textSize = 14f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(BLUE)
-                    setPadding(pad, pad, pad, pad / 4)
-                } else {
-                    textSize = 17f
-                    setPadding(pad, pad * 3 / 4, pad, pad * 3 / 4)
-                }
+    private val adapter = object : RecyclerView.Adapter<Hold>() {
+        override fun getItemCount() = rows.size
+        override fun getItemViewType(i: Int) = if (rows[i].head) 0 else 1
+        override fun onCreateViewHolder(p: ViewGroup, type: Int): Hold {
+            if (type == 0) return text("", M.attr.textAppearanceTitleSmall, androidx.appcompat.R.attr.colorPrimary).let {
+                it.setPadding(px(16), px(18), px(16), px(8))
+                it.layoutParams = RecyclerView.LayoutParams(-1, -2)
+                Hold(it, it, null)
             }
-            v.text = s
-            return v
+            val t = text("", M.attr.textAppearanceBodyLarge)
+            val bin = MaterialButton(this@WordsActivity, null, M.attr.materialIconButtonStyle).apply { setIconResource(R.drawable.ic_delete) }
+            return Hold(LinearLayout(this@WordsActivity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(px(18), px(4), px(8), px(4))
+                layoutParams = RecyclerView.LayoutParams(-1, -2).apply { bottomMargin = px(2) }
+                addView(t, LinearLayout.LayoutParams(0, -2, 1f)); addView(bin)
+            }, t, bin)
+        }
+        override fun onBindViewHolder(h: Hold, i: Int) {
+            val r = rows[i]
+            h.text.text = r.text
+            h.bin?.apply {
+                contentDescription = "Διαγραφή: ${r.text}"
+                setOnClickListener { remove(r.text) }
+                h.itemView.background = card(r.first, r.last)
+            }
         }
     }
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        title = "Το λεξικό μου"
-        greek = b?.getBoolean("greek") ?: Prefs(this).greek
+        page("Το λεξικό μου", test = false)
+        greek = b?.getBoolean("greek") ?: prefs.greek
+        // Η αναζήτηση και οι δύο γλώσσες μένουν στη θέση τους όσο κυλά η λίστα.
         search = EditText(this).apply {
-            id = 1
+            id = R.id.search
             hint = "Αναζήτηση"
-            inputType = plainText
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, a: Int, n: Int, m: Int) = Unit
-                override fun onTextChanged(s: CharSequence?, a: Int, n: Int, m: Int) = Unit
-                override fun afterTextChanged(s: Editable?) = show()
-            })
+            inputType = quiet
+            setBackgroundResource(R.drawable.pill)
+            minHeight = px(56)
+            setPadding(px(20), 0, px(20), 0)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_search, 0, 0, 0)
+            compoundDrawablePadding = px(14)
+            addTextChangedListener { show() }
         }
-        val bar = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(pad, pad / 2, pad, 0)
-            addView(search, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(Button(context).apply { text = "Προσθήκη"; isAllCaps = false; setOnClickListener { add() } })
-        }
-        tabs = listOf(true, false).map { g ->
-            TextView(this).apply {
-                textSize = 16f
-                gravity = Gravity.CENTER
-                setPadding(0, pad * 3 / 4, 0, pad * 3 / 4)
-                setOnClickListener { greek = g; show() }
-            }
-        }
-        empty = TextView(this).apply {
-            textSize = 16f
-            alpha = .65f
-            gravity = Gravity.CENTER
-            setPadding(pad * 2, pad * 3, pad * 2, 0)
-        }
-        setContentView(LinearLayout(this).apply {
+        tabs = MaterialButtonToggleGroup(this).apply { isSingleSelection = true; isSelectionRequired = true }
+        for (g in listOf(true, false)) tabs.addView(MaterialButton(this, null, M.attr.materialButtonTonalStyle).apply {
+            id = View.generateViewId()
+            isCheckable = true
+            tag = g
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        tabs.check(tabs.getChildAt(if (greek) 0 else 1).id)
+        tabs.addOnButtonCheckedListener { t, id, on -> if (on) { greek = t.findViewById<View>(id).tag as Boolean; show() } }
+        bar.addView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            fitsSystemWindows = true
-            addView(bar)
-            addView(LinearLayout(context).apply { for (t in tabs) addView(t, LinearLayout.LayoutParams(0, -2, 1f)) })
-            addView(empty)
-            addView(ListView(context).apply {
-                adapter = list
-                divider = null
-                isFastScrollEnabled = true
-                setOnItemClickListener { _, _, i, _ -> remove(rows[i].second) }
-            }, LinearLayout.LayoutParams(-1, 0, 1f))
-        })
+            setPadding(px(16), px(12), px(16), px(8))
+            addView(search)
+            addView(tabs, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(8) })
+        }, AppBarLayout.LayoutParams(-1, -2).apply { scrollFlags = 0 })
+
+        body.removeView(scroll)
+        list = RecyclerView(this).apply {
+            layoutManager = LinearLayoutManager(context)
+            adapter = this@WordsActivity.adapter
+            clipToPadding = false
+            itemAnimator = null
+            setPadding(px(16), 0, px(16), px(96))
+        }
+        body.addView(list, CoordinatorLayout.LayoutParams(-1, -1).apply { behavior = AppBarLayout.ScrollingViewBehavior() })
+        empty = text("", M.attr.textAppearanceBodyLarge, M.attr.colorOnSurfaceVariant).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(px(40), px(56), px(40), 0)
+        }
+        body.addView(empty, CoordinatorLayout.LayoutParams(-1, -1).apply { behavior = AppBarLayout.ScrollingViewBehavior() })
+        plus = ExtendedFloatingActionButton(this).apply {
+            text = "Προσθήκη"
+            setIconResource(R.drawable.ic_add)
+            setOnClickListener { add() }
+        }
+        body.addView(plus, CoordinatorLayout.LayoutParams(-2, -2).apply { gravity = Gravity.BOTTOM or Gravity.END; setMargins(0, 0, px(16), px(16)) })
         // Το πληκτρολόγιο ανοίγει μόνο όταν ζητηθεί: πρώτα φαίνεται η λίστα.
         window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+    }
+
+    override fun below(low: Int) {
+        if (!::list.isInitialized) return
+        // Το κουμπί το ανεβάζει ήδη το CoordinatorLayout.
+        list.updatePadding(bottom = low + px(96))
     }
 
     override fun onSaveInstanceState(b: Bundle) {
@@ -129,46 +149,39 @@ class WordsActivity : Activity() {
     private fun show() {
         val q = simple(search.text.toString().trim())
         val (el, en) = all.filter { q in simple(it) }.partition(::isGreek)
-        // Στην αναζήτηση δεν έχει σημασία ποια καρτέλα είναι ανοιχτή, αν μόνο η άλλη έχει αποτέλεσμα.
-        val g = if (q.isEmpty() || el.isNotEmpty() == en.isNotEmpty()) greek else el.isNotEmpty()
-        for ((t, on) in tabs.zip(listOf(g, !g))) {
-            t.typeface = if (on) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-            t.alpha = if (on) 1f else .6f
+        (tabs.getChildAt(0) as MaterialButton).text = "Ελληνικά ${el.size}"
+        (tabs.getChildAt(1) as MaterialButton).text = "Αγγλικά ${en.size}"
+        // Αν μόνο η άλλη γλώσσα έχει αποτέλεσμα, η αναζήτηση πηγαίνει εκεί.
+        if (q.isNotEmpty() && (if (greek) el else en).isEmpty() && el.size + en.size > 0) {
+            tabs.check(tabs.getChildAt(if (greek) 1 else 0).id)
+            return
         }
-        tabs[0].text = "Ελληνικά (${el.size})"
-        tabs[1].text = "Αγγλικά (${en.size})"
-        val out = ArrayList<Pair<Boolean, String>>()
-        var head = ""
-        for (w in if (g) el else en) {
-            val h = upper(w.take(1).map { bare(it.lowercaseChar()) }.joinToString(""))
-            if (h != head) { head = h; out += true to h }
-            out += false to w
+        rows = (if (greek) el else en).groupBy { upper(bare(it[0].lowercaseChar()).toString()) }.flatMap { (h, ws) ->
+            listOf(Row(true, h)) + ws.mapIndexed { i, w -> Row(false, w, i == 0, i == ws.lastIndex) }
         }
-        rows = out
-        list.notifyDataSetChanged()
-        empty.visibility = if (out.isEmpty()) View.VISIBLE else View.GONE
+        adapter.notifyDataSetChanged()
+        empty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
         empty.text = if (q.isEmpty()) "Εδώ μπαίνουν οι λέξεις που μαθαίνει το πληκτρολόγιο από σένα." else "Δεν υπάρχει τέτοια λέξη."
     }
 
     private fun remove(w: String) {
-        AlertDialog.Builder(this).setMessage("Να σβηστεί το «$w» από το λεξικό σου;")
-            .setPositiveButton("Σβήσιμο") { _, _ -> Engine.forget(w); Engine.persist(); load() }
-            .setNegativeButton("Άκυρο", null).show()
+        Engine.forget(w)
+        Engine.persist()
+        load()
+        Snackbar.make(body, "Σβήστηκε το «$w»", 5000).setAnchorView(plus).setAction("Αναίρεση") { put(w) }.show()
     }
 
-    private fun add() {
-        val e = EditText(this).apply { inputType = plainText; setText(search.text.toString().trim()) }
-        AlertDialog.Builder(this).setTitle("Νέα λέξη").setView(e).setNegativeButton("Άκυρο", null).setPositiveButton("Προσθήκη") { _, _ ->
-            val w = e.text.toString().trim()
-            if (Engine.ready && w.isNotEmpty() && ' ' !in w) {
-                Engine.learn("", w, Engine.ADDED)
-                Engine.persist()
-                greek = isGreek(w)
-                search.setText("")
-                load()
-            }
-        }.show()
+    private fun put(w: String) {
+        Engine.learn("", w, Engine.ADDED)
+        Engine.persist()
+        load()
     }
 
-    private companion object { const val BLUE = 0xFF2F80D8.toInt() }
+    private fun add() = ask("Νέα λέξη", "Λέξη", search.text.toString().trim(), quiet, "Προσθήκη") { w ->
+        if (Engine.ready && w.isNotEmpty() && ' ' !in w) {
+            search.setText("")
+            tabs.check(tabs.getChildAt(if (isGreek(w)) 0 else 1).id)
+            put(w)
+        }
+    }
 }

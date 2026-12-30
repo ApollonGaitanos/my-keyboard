@@ -7,12 +7,15 @@ class Prefs(ctx: Context) {
     private val sp = ctx.getSharedPreferences("kb", Context.MODE_PRIVATE)
 
     class Toggle(val key: String, val title: String, val about: String, val default: Boolean)
-    class Choice(val key: String, val title: String, val options: List<String>, val default: Int)
+    /** Το [short] είναι ό,τι χωρά πάνω στο κουμπί κάθε επιλογής. */
+    class Choice(val key: String, val title: String, val options: List<String>, val short: List<String>, val default: Int)
     /** Αριθμός. Το [old] μεταφράζει την επιλογή που είχε ο χρήστης πριν την 0.6. */
-    class Range(val key: String, val title: String, val min: Int, val max: Int, val step: Int, val default: Int, val old: Pair<String, List<Int>>? = null, val show: (Int) -> String)
+    class Range(val key: String, val title: String, val about: String, val min: Int, val max: Int, val step: Int, val default: Int, val old: Pair<String, List<Int>>? = null, val show: (Int) -> String)
     class Tint(val key: String, val title: String)
     /** Μια γραμμή που ανοίγει κάτι δικό της. */
     class Open(val title: String, val about: String)
+    /** Μία κατηγορία στην αρχική, με τις ομάδες της. */
+    class Section(val title: String, val about: String, val icon: Int, val groups: List<Pair<String, List<Any>>>)
 
     fun get(t: Toggle) = sp.getBoolean(t.key, t.default)
     fun set(t: Toggle, on: Boolean) = sp.edit().putBoolean(t.key, on).apply()
@@ -28,6 +31,11 @@ class Prefs(ctx: Context) {
     /** null = το χρώμα του θέματος. */
     fun get(t: Tint): Int? = if (sp.contains(t.key)) sp.getInt(t.key, 0) or OPAQUE else null
     fun set(t: Tint, c: Int?) = sp.edit().apply { if (c == null) remove(t.key) else putInt(t.key, c or OPAQUE) }.apply()
+
+    /** Χρώματα από το wallpaper του κινητού. */
+    var wallpaper: Boolean
+        get() = sp.getBoolean("wallpaper", false)
+        set(v) = sp.edit().putBoolean("wallpaper", v).apply()
 
     var greek: Boolean
         get() = sp.getBoolean("greek", true)
@@ -57,22 +65,21 @@ class Prefs(ctx: Context) {
         private const val OPAQUE = 0xFF shl 24
         private fun percent(off: String) = { v: Int -> if (v == 0) off else "$v%" }
 
-        val THEME = Choice("theme", "Θέμα", listOf("Όπως το κινητό", "Φωτεινό", "Σκούρο"), 0)
-        val OPEN = Choice("open", "Πόσες λέξεις μπορεί να αλλάξει", listOf("Μόνο την τελευταία", "Τις 2 τελευταίες", "Τις 3 τελευταίες", "Τις 5 τελευταίες"), 1)
-        val PASTE = Choice("paste", "Κουμπί επικόλλησης", listOf("Χωρίς κουμπί", "Αριστερά στην μπάρα", "Δεξιά στην μπάρα"), 2)
+        val THEME = Choice("theme", "Θέμα", listOf("Όπως το κινητό", "Φωτεινό", "Σκούρο"), listOf("Αυτόματο", "Φωτεινό", "Σκούρο"), 0)
+        val OPEN = Choice("open", "Πόσες λέξεις μπορεί να αλλάξει", listOf("Μόνο την τελευταία", "Τις 2 τελευταίες", "Τις 3 τελευταίες", "Τις 5 τελευταίες"), listOf("1", "2", "3", "5"), 1)
+        val PASTE = Choice("paste", "Κουμπί επικόλλησης", listOf("Χωρίς κουμπί", "Αριστερά στην μπάρα", "Δεξιά στην μπάρα"), listOf("Χωρίς", "Αριστερά", "Δεξιά"), 2)
 
         /** Ύψος πλήκτρων σε % του κανονικού. Αλλάζει σέρνοντας το πληκτρολόγιο. */
-        val SIZE = Range("size", "Ύψος", 60, 170, 1, 100, "height" to listOf(80, 90, 100, 110, 120)) { "$it%" }
-        val HOLD = Range("holdMs", "Χρόνος για κράτημα", 100, 800, 10, 300, "hold" to listOf(220, 300, 420)) { "$it ms" }
-        val HAPTIC = Range("buzz", "Δόνηση", 0, 100, 5, 60, "haptic" to listOf(0, 30, 60), percent("Κλειστή"))
-        val SOUND = Range("sound", "Ήχος", 0, 100, 5, 40, null, percent("Κλειστός"))
+        val SIZE = Range("size", "Ύψος", "", 60, 170, 1, 100, "height" to listOf(80, 90, 100, 110, 120)) { "$it%" }
+        val HOLD = Range("holdMs", "Χρόνος για κράτημα", "Πόσο κρατάς ένα πλήκτρο για τόνο ή σύμβολο", 100, 800, 10, 300, "hold" to listOf(220, 300, 420)) { "$it ms" }
+        val HAPTIC = Range("buzz", "Δόνηση", "", 0, 100, 5, 60, "haptic" to listOf(0, 30, 60), percent("Κλειστή"))
+        val SOUND = Range("sound", "Ήχος", "Στο αθόρυβο δεν ακούγεται", 0, 100, 5, 40, null, percent("Κλειστός"))
 
         val BACK = Tint("backColor", "Φόντο")
         val KEYS = Tint("keyColor", "Πλήκτρα")
         val HIT = Tint("hitColor", "Τονισμός")
 
         val RESIZE = Open("Ύψος πληκτρολογίου", "Σύρε το πάνω ή κάτω όσο θέλεις")
-        val COLORS = Open("Χρώματα", "Φόντο, πλήκτρα και τονισμός")
 
         val SPACE = Toggle("autospace", "Κενό μετά τα σημεία στίξης", "Βάζει μόνο του κενό μετά από . , ! ? : ;", true)
         val DOT = Toggle("dot", "Διπλό κενό για τελεία", "", true)
@@ -91,11 +98,21 @@ class Prefs(ctx: Context) {
 
         val UPDATE = Toggle("update", "Αυτόματες ενημερώσεις", "Μία φορά τη μέρα, με Wi-Fi, όταν δεν χρησιμοποιείς το κινητό", true)
 
-        val SECTIONS = listOf(
-            "Γράψιμο" to listOf(OPEN, UNDO, SPACE, DOT, CAPS, LEARN),
-            "Επικόλληση" to listOf(CLIP, PASTE),
-            "Εμφάνιση" to listOf(RESIZE, THEME, COLORS, BORDERS, NUMBERS, EMOJI, HINTS, BUBBLE, ANIMATE, TEXT),
-            "Αφή και ήχος" to listOf(HAPTIC, SOUND, HOLD),
+        val PAGES = listOf(
+            Section("Γράψιμο", "Διόρθωση, στίξη και επικόλληση", R.drawable.ic_spellcheck, listOf(
+                "Διόρθωση" to listOf(OPEN, UNDO, LEARN),
+                "Στίξη και κεφαλαία" to listOf(SPACE, DOT, CAPS),
+                "Επικόλληση" to listOf(CLIP, PASTE),
+            )),
+            Section("Εμφάνιση", "Ύψος, θέμα, πλήκτρα και κινήσεις", R.drawable.ic_tune, listOf(
+                "Μέγεθος" to listOf(RESIZE, NUMBERS, EMOJI),
+                "Πλήκτρα" to listOf(THEME, BORDERS, HINTS, BUBBLE),
+                "Κινήσεις" to listOf(ANIMATE, TEXT),
+            )),
+            Section("Αφή και ήχος", "Δόνηση, ήχος και χρόνος για κράτημα", R.drawable.ic_vibration, listOf(
+                "Όταν πατάς ένα πλήκτρο" to listOf(HAPTIC, SOUND),
+                "Όταν το κρατάς" to listOf(HOLD),
+            )),
         )
         val OPEN_WORDS = listOf(1, 2, 3, 5)
     }

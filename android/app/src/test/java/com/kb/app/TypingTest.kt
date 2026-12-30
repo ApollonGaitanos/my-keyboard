@@ -398,11 +398,48 @@ class TypingTest {
     }
 
     @Test fun settingsScreen() {
-        screen(MainActivity::class.java, "settings", 6000)
+        screen(MainActivity::class.java, "settings", 2300)
+        for ((i, p) in Prefs.PAGES.withIndex()) {
+            val a = screen(SettingsActivity::class.java, "settings-$i", 2600, android.content.Intent().putExtra("page", i))
+            val seen = texts(a.window.decorView)
+            for (item in p.groups.flatMap { it.second }) {
+                val title = when (item) { is Prefs.Toggle -> item.title; is Prefs.Choice -> item.title; is Prefs.Range -> item.title; else -> (item as Prefs.Open).title }
+                assertTrue("λείπει: $title", title in seen)
+            }
+        }
     }
 
-    private fun <A : android.app.Activity> screen(c: Class<A>, name: String, tall: Int): A {
-        val a = Robolectric.buildActivity(c).setup().get()
+    @Test @Config(qualifiers = "w411dp-h891dp-night-420dpi") fun settingsScreenNight() {
+        screen(MainActivity::class.java, "settings-night", 2300)
+        screen(SettingsActivity::class.java, "settings-night-1", 2600, android.content.Intent().putExtra("page", 1))
+        screen(ColorsActivity::class.java, "colors-night", 2300)
+    }
+
+    private fun all(root: android.view.View): List<android.view.View> =
+        listOf(root) + if (root is android.view.ViewGroup) (0 until root.childCount).flatMap { all(root.getChildAt(it)) } else emptyList()
+
+    private fun texts(root: android.view.View) = all(root).filterIsInstance<android.widget.TextView>().map { it.text.toString() }
+
+    /** Τα κουμπιά και οι ρυθμιστές γράφουν όντως τη ρύθμιση. */
+    @Test fun settingsAreSaved() {
+        val p = Prefs(s)
+        fun open(i: Int) = all(screen(SettingsActivity::class.java, "tmp", 2600, android.content.Intent().putExtra("page", i)).window.decorView)
+        var v = open(0)
+        v.first { it.contentDescription == "Τις 5 τελευταίες" }.performClick()
+        assertEquals(3, p.get(Prefs.OPEN))
+        v.first { it.contentDescription == "Αριστερά στην μπάρα" }.performClick()
+        assertEquals(1, p.get(Prefs.PASTE))
+        v.first { it.contentDescription == Prefs.CLIP.title }.performClick()
+        assertTrue(!p.get(Prefs.CLIP))
+        // Μια ακριβής τιμή ανάμεσα στα σκαλιά του ρυθμιστή δεν τον ρίχνει.
+        p.set(Prefs.HOLD, 347)
+        v = open(2)
+        assertTrue("347 ms" in v.filterIsInstance<android.widget.TextView>().map { it.text.toString() })
+        assertEquals(347f, v.filterIsInstance<com.google.android.material.slider.Slider>().last().value)
+    }
+
+    private fun <A : android.app.Activity> screen(c: Class<A>, name: String, tall: Int, intent: android.content.Intent? = null): A {
+        val a = Robolectric.buildActivity(c, intent).setup().get()
         screen(a.window.decorView, name, tall)
         return a
     }
@@ -637,12 +674,15 @@ class TypingTest {
     @Test fun dictionaryScreen() {
         for (w in listOf("Βαγγέλης", "αράζω", "άραγμα", "μπουγάτσα", "gym", "setup", "Βόλος", "ωραίος")) Engine.learn("", "${w}ξ".takeIf { w[0].code >= 0x370 } ?: "${w}x", Engine.ADDED)
         val a = screen(WordsActivity::class.java, "words", 1900)
-        val list = find<android.widget.ListView>(a.window.decorView)!!.adapter
-        val rows = (0 until list.count).map { (list.getItem(it) as Pair<*, *>).second }
-        assertEquals(listOf("Α", "άραγμαξ", "αράζωξ", "Β", "Βαγγέληςξ", "Βόλοςξ", "Μ", "μπουγάτσαξ", "Ω", "ωραίοςξ"), rows)
-        find<EditText>(a.window.decorView)!!.setText("gy")
-        assertEquals(2, list.count)
-        assertEquals("gymx", (list.getItem(1) as Pair<*, *>).second)
+        assertEquals(listOf("Α", "άραγμαξ", "αράζωξ", "Β", "Βαγγέληςξ", "Βόλοςξ", "Μ", "μπουγάτσαξ", "Ω", "ωραίοςξ"), a.rows.map { it.text })
+        // Η αναζήτηση πηγαίνει μόνη της στη γλώσσα που έχει αποτέλεσμα.
+        val field = a.findViewById<EditText>(R.id.search)
+        field.setText("gy")
+        assertEquals(listOf("G", "gymx"), a.rows.map { it.text })
+        field.setText("")
+        screen(a.window.decorView, "words-en", 1900)
+        all(a.window.decorView).first { it.contentDescription == "Διαγραφή: gymx" }.performClick()
+        assertTrue("gymx" !in Engine.learned())
         for (w in Engine.learned()) Engine.forget(w)
     }
 
