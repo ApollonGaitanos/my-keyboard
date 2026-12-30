@@ -116,7 +116,8 @@ impl User {
             }
             let id = match self.find(m, w) {
                 Some(id) => id,
-                None if w.chars().count() < 2 => {
+                // Οι τραβηγμένες λέξεις μένουν έτσι κι αλλιώς όπως γράφτηκαν: δεν γεμίζουν το λεξικό, εκτός αν προστεθούν ρητά.
+                None if w.chars().count() < 2 || weight < ADDED && crate::layout::stretched(&word_keys(&w.to_lowercase())) => {
                     prev = BOS;
                     continue;
                 }

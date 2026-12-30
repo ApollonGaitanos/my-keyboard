@@ -68,7 +68,7 @@ pub fn quant_bo(x: f32) -> u8 {
 
 const ACCENTS: [(char, char); 9] =
     [('α', 'ά'), ('ε', 'έ'), ('η', 'ή'), ('ι', 'ί'), ('ο', 'ό'), ('υ', 'ύ'), ('ω', 'ώ'), ('ι', 'ϊ'), ('υ', 'ϋ')];
-fn bare(c: char) -> char {
+pub fn bare(c: char) -> char {
     ACCENTS.iter().find(|a| a.1 == c).map_or(c, |a| a.0)
 }
 fn accent(c: char) -> char {

@@ -141,6 +141,19 @@ class TypingTest {
         shot("light")
     }
 
+    @Test fun stretchedWordsStay() {
+        type("ελαααα τι κανεισ")
+        assertEquals("έλαααα τι κάνεις", text())
+        open()
+        type("ναιιιι")
+        repeat(3) { key(9.2f, 2) }
+        assertEquals("ναι", text().lowercase())
+        open()
+        repeat(4) { type("μπραβοοοο "); pause(2000) }
+        assertEquals("μπράβοοοο ".repeat(4), text())
+        assertEquals(emptyList<String>(), Engine.learned())
+    }
+
     @Test fun longMessageFreezesWithoutChangingText() {
         type("δεν ξερω ακομα θα σου πω το βραδυ οταν γυρισω σπιτι και τα λεμε απο κοντα")
         assertEquals("δεν ξέρω ακόμα θα σου πω το βράδυ όταν γυρίσω σπίτι και τα λέμε από κοντά", text())

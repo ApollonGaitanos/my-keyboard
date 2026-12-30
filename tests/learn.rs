@@ -214,3 +214,67 @@ fn forgets_old_and_rare_first() {
     b.sort();
     assert_eq!(a, b);
 }
+
+/// Ένα γράμμα πατημένο πολλές φορές επίτηδες μένει όπως γράφτηκε, με τον τόνο της κανονικής λέξης.
+#[test]
+fn stretched_words_stay() {
+    let m = model();
+    let mut d = Decoder::new(&m, Params::default(), true);
+    for (keys, want) in [
+        ("γραμμααα", "γράμμααα"),
+        ("γραμμααααααα", "γράμμααααααα"),
+        ("ναιιιι", "ναιιιι"),
+        ("πολυυυυ", "πολύυυυ"),
+        ("μπραβοοοο", "μπράβοοοο"),
+        ("αααα", "αααα"),
+        ("καλημεραααα τι κανεισ", "καλημέραααα τι κάνεις"),
+        ("καιβγραμμαααα", "και γράμμαααα"),
+    ] {
+        d.begin("");
+        assert_eq!(typed(&mut d, keys), want);
+    }
+    // Όποια μορφή διαλέγει για το «ελα» από όσες έμαθε, την ίδια διαλέγει και για το «ελαααα».
+    for (learned, want) in [("w Ελα 5\nn <s> έλα 40\n", "έλα"), ("w Ελα 40\nn <s> Ελα 40\n", "Ελα")] {
+        d.user = Rc::new(User::load(&m, learned));
+        d.begin("");
+        assert_eq!(typed(&mut d, "ελα"), want);
+        d.begin("");
+        assert_eq!(typed(&mut d, "ελαααα"), format!("{want}ααα"));
+    }
+    d.user = Default::default();
+    d.set_greek(false);
+    for w in ["nooooo", "sooo good", "yesssss"] {
+        d.begin("");
+        assert_eq!(typed(&mut d, w), w);
+    }
+}
+
+/// Τρία ίδια γράμματα κατά λάθος διορθώνονται όπως πάντα.
+#[test]
+fn slips_are_still_corrected() {
+    let m = model();
+    let mut d = Decoder::new(&m, Params::default(), true);
+    for (keys, want) in [("γραμμαα", "γράμματα"), ("αλλλα", "αλλά"), ("ποοοσ", "ποιος"), ("τι σσσ ειπε", "τι σας είπε")] {
+        d.begin("");
+        assert_eq!(typed(&mut d, keys), want);
+    }
+    d.set_greek(false);
+    d.begin("");
+    assert_eq!(typed(&mut d, "i willl call you"), "I will call you");
+}
+
+/// Όσο συχνά κι αν γραφτούν, δεν γεμίζουν το λεξικό. Μπαίνουν μόνο αν τις βάλει ο χρήστης.
+#[test]
+fn stretched_words_are_not_learned() {
+    let m = model();
+    let mut u = User::default();
+    for _ in 0..5 {
+        assert!(!u.learn(&m, 0, "έλαααα τώρα", TYPED));
+        assert!(!u.learn(&m, 0, "έλαααα", PICKED));
+    }
+    assert!(!u.save(&m).contains("έλαααα"));
+    assert!(u.learn(&m, 0, "Έλαααα", ADDED));
+    let mut d = Decoder::new(&m, Params::default(), true);
+    d.user = Rc::new(u);
+    assert_eq!(typed(&mut d, "ελαααα"), "Έλαααα");
+}

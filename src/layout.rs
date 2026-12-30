@@ -66,6 +66,11 @@ pub fn word_keys(w: &str) -> Vec<u8> {
     w.chars().filter_map(char_key).collect()
 }
 
+/// Τραβηγμένη λέξη («ναιιιι»): το ίδιο γράμμα τουλάχιστον τρεις φορές στη σειρά.
+pub fn stretched(keys: &[u8]) -> bool {
+    keys.windows(3).any(|k| k[0] != SPACE && k[0] == k[1] && k[1] == k[2])
+}
+
 /// Το πλήκτρο που βρίσκεται κάτω από το άγγιγμα, χωρίς καμία εξυπνάδα.
 pub fn nearest(x: f32, y: f32) -> u8 {
     if y >= 3.0 * ROW_H {
