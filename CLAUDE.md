@@ -18,10 +18,15 @@ Android SDK (platform 35, build-tools 35.0.0), NDK r27c, `gh` συνδεδεμέ
 
 - `ANDROID_HOME`: ο φάκελος του SDK.
 - `NDK_BIN`: `<ndk>/toolchains/llvm/prebuilt/linux-x86_64/bin` (σε Mac `darwin-x86_64`).
-- `android/own.jks`: το κλειδί υπογραφής, από το προσωπικό αντίγραφο (`keyboard-engine-0.4.zip`, ίδια θέση).
-  Δεν ανεβαίνει ποτέ στο repo και δεν ξαναφτιάχνεται: με άλλο κλειδί η νέα έκδοση δεν μπαίνει πάνω στην παλιά.
+- `android/own.p12` και `android/own.properties` (`password=…`): το κλειδί υπογραφής και ο κωδικός του, από το προσωπικό
+  αντίγραφο. Δεν ανεβαίνουν ποτέ στο repo και δεν ξαναφτιάχνονται: με άλλο κλειδί η νέα έκδοση δεν μπαίνει πάνω στην παλιά.
 
 Τεστ: `android/build.sh testReleaseUnitTest` (29) και, αφού βγει το `model/kb.bin` όπως λέει το README, `cargo test --release` (12).
+
+## Δημόσιο repo
+
+- Ό,τι γίνεται push το βλέπουν όλοι. Πριν από κάθε commit: όχι κλειδιά, κωδικοί, προσωπικά κείμενα ή διαδρομές του υπολογιστή.
+- Τα commit βγαίνουν με το noreply email του GitHub (`git config user.email`, ορίζεται σε κάθε νέο clone).
 
 ## Εκδόσεις
 

@@ -11,3 +11,5 @@ android/app/src/main/jniLibs
 # Το κλειδί υπογραφής δεν ανεβαίνει ποτέ
 *.jks
 *.keystore
+*.p12
+android/own.properties

@@ -1,6 +1,13 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+}
+
+// Ο κωδικός του κλειδιού υπογραφής, έξω από το repo: android/own.properties
+val own = Properties().apply {
+    file("../own.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
 
 android {
@@ -21,10 +28,10 @@ android {
     signingConfigs {
         // Σταθερό κλειδί, ώστε κάθε νέα έκδοση να εγκαθίσταται πάνω στην προηγούμενη.
         create("own") {
-            storeFile = file("../own.jks")
-            storePassword = "keyboard"
+            storeFile = file("../own.p12")
+            storePassword = own.getProperty("password")
             keyAlias = "own"
-            keyPassword = "keyboard"
+            keyPassword = own.getProperty("password")
         }
     }
     buildTypes {
