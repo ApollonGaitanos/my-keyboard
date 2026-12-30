@@ -153,7 +153,7 @@ class Stage(val board: KeyboardView) : ViewGroup(board.context) {
         if (abs(tail - to) < 1f) { tail = to; pull = 0f }
     }
 
-    private fun tint(a: Float) = (a * 255).toInt().coerceIn(0, 255) shl 24 or 0x2F80D8
+    private fun tint(a: Float) = (a * 255).toInt().coerceIn(0, 255) shl 24 or (board.hitColor and 0xFFFFFF)
 
     override fun dispatchDraw(c: Canvas) {
         if (effects) draw(c, if (drawingTime > 0) drawingTime else SystemClock.uptimeMillis())

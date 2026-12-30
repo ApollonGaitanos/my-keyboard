@@ -5,14 +5,15 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.TextPaint
+import android.text.TextUtils
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import kotlin.math.abs
@@ -22,6 +23,8 @@ import kotlin.math.roundToInt
 /** Ύψος σειράς στις μονάδες της μηχανής (πλάτος πλήκτρου = 1). */
 const val ROW = 1.45f
 
+const val DEFAULT_HIT = 0xFF2F80D8.toInt()
+
 class Chip(val kind: Char, val label: String, val full: String)
 
 /**
@@ -29,7 +32,7 @@ class Chip(val kind: Char, val label: String, val full: String)
  * Το γράμμα στέλνεται τη στιγμή που ακουμπά το δάχτυλο, όχι όταν σηκώνεται.
  */
 @SuppressLint("ViewConstructor")
-class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
+class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
     interface Listener {
         fun letter(x: Float, y: Float)
         fun undoLetter()
@@ -45,9 +48,10 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
         fun switchLanguage()
         fun moveCursor(steps: Int)
         fun pick(c: Chip, add: Boolean)
+        fun paste()
     }
 
-    enum class Do { LETTER, SPACE, TEXT, DEL, SHIFT, ENTER, SYMBOLS, MORE, LETTERS, EMOJI }
+    enum class Do { LETTER, SPACE, TEXT, DEL, SHIFT, ENTER, SYMBOLS, MORE, LETTERS, EMOJI, SEARCH }
 
     class Key(val x: Float, val row: Int, val w: Float, val label: String, val act: Do, val hint: String = "")
 
@@ -64,7 +68,10 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
         set(v) { if (field != v) { field = v; invalidate() } }
     var page = Do.LETTERS
         set(v) {
-            if (v == Do.EMOJI && field != v) panel.open()
+            if (v == Do.EMOJI) {
+                if (field != v || search.on) panel.open()
+                search.stop()
+            }
             field = v
             build()
         }
@@ -81,12 +88,16 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
     private val settle = Runnable { strip.settle(SystemClock.uptimeMillis()); invalidate() }
     private var swapAt = 0L
     var note: String? = null
+    /** Ό,τι αντέγραψε ο χρήστης και δεν έχει γράψει κάτι άλλο από τότε. Πιάνει όλη την μπάρα. */
+    var clip: String? = null
+        set(v) { if (field != v) { field = v; invalidate() } }
     var enterLabel = "↵"
 
     private val dp = resources.displayMetrics.density
     private val chipBar = 46 * dp
     /** Πού αρχίζουν τα γράμματα: μπάρα και, αν υπάρχει, σειρά αριθμών. */
-    private val bar get() = chipBar + if (numbers && (page == Do.LETTERS || page == Do.EMOJI)) rh * .8f else 0f
+    private val bar get() = chipBar + if (search.on) rh else if (numberRow) rh * .8f else 0f
+    private val numberRow get() = numbers && !search.on && (page == Do.LETTERS || page == Do.EMOJI)
     private var u = 0f
     private var rh = 0f
     private var keys = emptyList<Key>()
@@ -94,11 +105,19 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
     private var cBack = 0
     private var cKey = 0
     private var cFn = 0
+    /** Γράμματα πάνω στα πλήκτρα, στα πλήκτρα λειτουργιών, στο φόντο και στον τονισμό. */
     private var cInk = 0
+    private var cFnInk = 0
+    private var cText = 0
+    private var cHitInk = 0
     private var cDim = 0
-    private val cHit = 0xFF2F80D8.toInt()
+    private var cTextDim = 0
+    private var cHit = DEFAULT_HIT
 
-    private var haptic = 2
+    private val feel = Feel(ctx)
+    private var borders = true
+    /** 0 = χωρίς κουμπί επικόλλησης, 1 = αριστερά, 2 = δεξιά. */
+    private var paste = 0
     private var hold = 300L
     private var tall = 1f
     private var numbers = false
@@ -109,18 +128,31 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
     var night = false
         private set
     val backColor get() = cBack
+    val hitColor get() = cHit
+    fun color(t: Prefs.Tint) = when (t) { Prefs.BACK -> cBack; Prefs.KEYS -> cKey; else -> cHit }
 
     fun apply(p: Prefs) {
         val system = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         night = when (p.get(Prefs.THEME)) { 1 -> false; 2 -> true; else -> system }
-        cBack = if (night) 0xFF17191C.toInt() else 0xFFE4E7EB.toInt()
-        cKey = if (night) 0xFF33373D.toInt() else 0xFFFFFFFF.toInt()
-        cFn = if (night) 0xFF24272C.toInt() else 0xFFC9CED6.toInt()
-        cInk = if (night) 0xFFF2F4F6.toInt() else 0xFF15181C.toInt()
-        cDim = if (night) 0xFF9BA3AD.toInt() else 0xFF5D6670.toInt()
-        haptic = p.get(Prefs.HAPTIC)
-        hold = listOf(220L, 300L, 420L)[p.get(Prefs.HOLD)]
-        tall = listOf(.8f, .9f, 1f, 1.1f, 1.2f)[p.get(Prefs.HEIGHT)]
+        val back = p.get(Prefs.BACK)
+        val key = p.get(Prefs.KEYS)
+        // Με δικό του φόντο, το αν είναι σκούρο το λέει το ίδιο το χρώμα.
+        if (back != null) night = dark(back)
+        cBack = back ?: if (night) 0xFF17191C.toInt() else 0xFFE4E7EB.toInt()
+        cKey = key ?: if (back != null) blend(back, -1, if (night) .13f else .75f) else if (night) 0xFF33373D.toInt() else 0xFFFFFFFF.toInt()
+        cFn = if (back == null && key == null) (if (night) 0xFF24272C.toInt() else 0xFFC9CED6.toInt()) else if (night) blend(cBack, cKey, .45f) else blend(cBack, OPAQUE, .12f)
+        cHit = p.get(Prefs.HIT) ?: DEFAULT_HIT
+        borders = p.get(Prefs.BORDERS)
+        cText = ink(cBack)
+        cInk = if (borders) ink(cKey) else cText
+        cFnInk = if (borders) ink(cFn) else cText
+        cHitInk = if (dark(cHit)) -1 else 0xFF15181C.toInt()
+        cDim = dim(if (borders) cKey else cBack)
+        cTextDim = dim(cBack)
+        feel.apply(p)
+        paste = p.get(Prefs.PASTE)
+        hold = p.get(Prefs.HOLD).toLong()
+        tall = p.get(Prefs.SIZE) / 100f
         numbers = p.get(Prefs.NUMBERS)
         hints = p.get(Prefs.HINTS)
         bubbles = p.get(Prefs.BUBBLE)
@@ -129,6 +161,10 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
         build()
         requestLayout()
     }
+
+    private fun dark(c: Int) = Color.luminance(c) < .3f
+    private fun ink(on: Int) = if (dark(on)) 0xFFF2F4F6.toInt() else 0xFF15181C.toInt()
+    private fun dim(on: Int) = if (dark(on)) blend(on, -1, .6f) else if (Color.luminance(on) > .7f) 0xFF5D6670.toInt() else blend(on, OPAQUE, .65f)
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val pen = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
@@ -149,7 +185,15 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
         var timer: Runnable? = null
     }
 
-    private val panel = EmojiPanel(this, Prefs(ctx)) { tick(); out.symbol(it) }
+    private val search = EmojiSearch(this, Prefs(ctx), app, { greek }, { page = Do.EMOJI }) { feel.tap(); app.symbol(it) }
+    private val panel = EmojiPanel(this, Prefs(ctx), { search.names = it }) { feel.tap(); app.symbol(it) }
+    val searching get() = search.on
+    val found get() = search.results
+    val names get() = search.names
+    /** Πού γράφουν τα πλήκτρα: στην εφαρμογή ή στην αναζήτηση emoji. */
+    private val out: Listener get() = if (search.on) search else app
+
+    fun closeSearch() { if (search.on) { search.stop(); build() } }
 
     private val fingers = ArrayList<Finger>()
     private val released = HashMap<Key, Long>()
@@ -176,28 +220,33 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
             Do.MORE -> row("~`|•√π÷×§∆", 0f, 0, Do.TEXT) + row("£$¥^°={}\\%", 0f, 1, Do.TEXT) +
                 Key(0f, 2, 1.5f, "123", Do.SYMBOLS) + row("«»<>[]…", 1.5f, 2, Do.TEXT) + del + bottom("αβγ", Do.LETTERS)
             Do.EMOJI -> listOf(
-                Key(0f, 3, 1.5f, if (greek) "αβγ" else "abc", Do.LETTERS), Key(1.5f, 3, 5.5f, "", Do.SPACE),
+                Key(0f, 3, 1.5f, if (greek) "αβγ" else "abc", Do.LETTERS), Key(1.5f, 3, 1.3f, "", Do.SEARCH), Key(2.8f, 3, 4.2f, "", Do.SPACE),
                 Key(7f, 3, 1.5f, "⌫", Do.DEL), Key(8.5f, 3, 1.5f, enterLabel, Do.ENTER),
             )
             else -> (if (greek) listOf(";ςερτυθιοπ", "ασδφγηξκλ", "ζχψωβνμ") else listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")).let {
                 row(it[0], 0f, 0, Do.LETTER, "1234567890") + row(it[1], .5f, 1, Do.LETTER, "@#&*-+()/") + row(it[2], 1.5f, 2, Do.LETTER, "_\"':!?€") +
                     Key(0f, 2, 1.5f, "⇧", Do.SHIFT) + del + bottom("123", Do.SYMBOLS) +
-                    if (numbers) row("1234567890", 0f, -1, Do.TEXT) else emptyList()
+                    if (numbers && !search.on) row("1234567890", 0f, -1, Do.TEXT) else emptyList()
             }
         }
         requestLayout()
         invalidate()
     }
 
+    private fun natural() = min(ROW * u, resources.displayMetrics.heightPixels * .085f)
+
     override fun onMeasure(w: Int, h: Int) {
         val width = MeasureSpec.getSize(w)
         u = width / 10f
-        rh = min(ROW * u, resources.displayMetrics.heightPixels * .085f) * tall
+        rh = natural() * tall
         setMeasuredDimension(width, (bar + 4 * rh + 4 * dp).toInt())
     }
 
     private fun shown(k: Key) =
-        if (k.act == Do.LETTER && shift > 0 && k.label != "ς") k.label.uppercase() else k.label
+        if (k.act == Do.LETTER && caps && k.label != "ς") k.label.uppercase() else k.label
+
+    /** Στην αναζήτηση emoji όλα γράφονται μικρά. */
+    private val caps get() = shift > 0 && !search.on
 
     /** Από 0 σε 1 μέσα σε [ms], με γρήγορη αρχή και απαλό τέλος. Όσο τρέχει, ζητά κι άλλο καρέ. */
     private fun ease(from: Long, ms: Float): Float {
@@ -223,8 +272,11 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
         moving = false
         c.drawColor(cBack)
         if (page == Do.EMOJI) {
-            panel.layout(width, chipBar, bar + 3 * rh)
-            if (panel.draw(c, cInk, cDim, cHit, cFn)) moving = true
+            panel.layout(width, chipBar, bar + 3 * rh, barFrom, barTo)
+            if (panel.draw(c, cText, cTextDim, cHit, cFn)) moving = true
+            drawPaste(c)
+        } else if (search.on) {
+            if (search.draw(c, width, chipBar, bar, cText, cTextDim, cHit, cFn)) moving = true
         } else drawBar(c)
         val swap = ease(swapAt, 180f)
         for (k in keys) {
@@ -232,26 +284,37 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
             // Το χρώμα έρχεται αμέσως και φεύγει απαλά.
             val on = if (fingers.any { it.key === k }) 1f else released[k]?.let { 1 - ease(it, 220f) } ?: 0f
             val fn = k.act != Do.LETTER && k.act != Do.SPACE && !(k.act == Do.TEXT && k.row in 0..2)
-            val lock = k.act == Do.SHIFT && shift == 2
+            val lock = k.act == Do.SHIFT && shift == 2 && !search.on
             val base = if (fn) cFn else cKey
-            fill.color = if (lock) cHit else blend(base, cHit, on * if (k.act == Do.LETTER) .55f else 1f)
-            c.drawRoundRect(r, 6 * dp, 6 * dp, fill)
+            val lit = on * if (k.act == Do.LETTER) .55f else 1f
+            if (borders) {
+                fill.color = if (lock) cHit else blend(base, cHit, lit)
+                c.drawRoundRect(r, 6 * dp, 6 * dp, fill)
+            } else if (lock || on > 0) {
+                fill.color = if (lock) cHit else alpha(cHit, lit)
+                c.drawRoundRect(r, 6 * dp, 6 * dp, fill)
+            } else if (k.act == Do.SPACE) {
+                // Χωρίς πλαίσια μένει μόνο ένα ίχνος του space, για να βρίσκεται με το μάτι.
+                fill.color = cFn
+                c.drawRoundRect(r.left, r.top + 5 * dp, r.right, r.bottom - 5 * dp, r.height() / 2, r.height() / 2, fill)
+            }
             pen.typeface = Typeface.DEFAULT
             pen.textSize = (if (k.act == Do.SPACE) 13f else if (fn && k.label.length > 1) 15f else 23f) * dp
-            val ink = if (k.act == Do.SPACE) cDim else cInk
-            pen.color = if (lock) -1 else blend(ink, -1, on)
-            val label = if (k.act == Do.SPACE) (if (greek) "‹ Ελληνικά ›" else "‹ English ›") else if (k.act == Do.SHIFT && shift > 0) "⬆" else shown(k)
+            val ink = if (k.act == Do.SPACE) (if (borders) cDim else cTextDim) else if (fn) cFnInk else cInk
+            pen.color = if (lock) cHitInk else blend(ink, cHitInk, on)
+            val label = if (k.act == Do.SPACE) (if (greek) "‹ Ελληνικά ›" else "‹ English ›") else if (k.act == Do.SHIFT && caps) "⬆" else shown(k)
             var dx = 0f
             if (swap < 1f && (k.act == Do.LETTER || k.act == Do.SPACE)) {
                 pen.color = alpha(pen.color, swap)
                 dx = (1 - swap) * 14 * dp * if (greek) -1 else 1
             }
-            if (k.act == Do.SHIFT && page == Do.LETTERS) arrow(c, UP, shift > 0)
+            if (k.act == Do.SHIFT && page == Do.LETTERS) arrow(c, UP, caps)
+            else if (k.act == Do.SEARCH) glass(c, pen, r.centerX(), r.centerY(), dp, pen.color)
             else if (k.act == Do.ENTER && k.label == "↵") arrow(c, BACK, false)
             else c.drawText(label, r.centerX() + dx, r.centerY() - (pen.ascent() + pen.descent()) / 2, pen)
             if (hints && k.hint.isNotEmpty()) {
                 pen.textSize = 10 * dp
-                pen.color = alpha(cDim, 1 - on)
+                pen.color = alpha(if (fn && borders) dim(cFn) else cDim, 1 - on)
                 c.drawText(options(k).take(2).joinToString(" "), r.right - (if (options(k).size > 1) 10 else 7) * dp, r.top + 12 * dp, pen)
             }
         }
@@ -262,6 +325,7 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
             if (f != null) bubble(c, k, .8f + .2f * ease(f.at, 80f), 1f) else if (out < 1f) bubble(c, k, 1 - .1f * out, 1 - out)
         }
         fingers.forEach { if (it.options.isNotEmpty()) popup(c, it) }
+        if (resizing) drawResize(c)
         if (moving) postInvalidateOnAnimation() else released.clear()
     }
 
@@ -294,7 +358,7 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
         c.drawRoundRect(r, 9 * dp, 9 * dp, fill)
         pen.typeface = Typeface.DEFAULT
         pen.textSize = 29 * dp * scale
-        pen.color = alpha(-1, a)
+        pen.color = alpha(cHitInk, a)
         c.drawText(shown(k), cx, r.centerY() - (pen.ascent() + pen.descent()) / 2, pen)
     }
 
@@ -318,8 +382,8 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
                 c.drawRoundRect(r, 7 * dp, 7 * dp, fill)
             }
             pen.textSize = 25 * dp
-            pen.color = if (i == f.pick) -1 else cInk
-            c.drawText(if (shift > 0) o.uppercase() else o, left + (i + .5f) * w, cy - (pen.ascent() + pen.descent()) / 2, pen)
+            pen.color = if (i == f.pick) cHitInk else ink(cFn)
+            c.drawText(if (caps) o.uppercase() else o, left + (i + .5f) * w, cy - (pen.ascent() + pen.descent()) / 2, pen)
         }
     }
 
@@ -334,21 +398,129 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
         return (marks.take(1) + k.hint + marks.drop(1)).map { it.toString() }
     }
 
+    // Οι τρεις θέσεις της μπάρας, δίπλα στο κουμπί επικόλλησης αν υπάρχει.
+    private val pasteWidth = 40 * dp
+    private val barFrom get() = if (paste == 1) pasteWidth else 0f
+    private val barTo get() = width - if (paste == 2) pasteWidth else 0f
+    private val slot get() = (barTo - barFrom) / 3
+
+    /** Πίνακας με κλιπ, το συνηθισμένο σύμβολο της επικόλλησης. */
+    private fun board(c: Canvas, x: Float, y: Float, color: Int) {
+        pen.color = color
+        pen.style = Paint.Style.STROKE
+        pen.strokeWidth = 1.6f * dp
+        c.drawRoundRect(x - 6.5f * dp, y - 7 * dp, x + 6.5f * dp, y + 8.5f * dp, 2 * dp, 2 * dp, pen)
+        pen.style = Paint.Style.FILL
+        c.drawRoundRect(x - 3.8f * dp, y - 9.3f * dp, x + 3.8f * dp, y - 4.7f * dp, 1.3f * dp, 1.3f * dp, pen)
+    }
+
+    // Ύψος: μια λαβή πάνω από το πληκτρολόγιο, που σέρνεται.
+    var resizing = false
+        set(v) {
+            if (field == v) return
+            field = v
+            fingers.forEach(::stop)
+            fingers.clear()
+            grab = -1f
+            invalidate()
+        }
+    private var grab = -1f
+    private var grabbed = 0f
+    private val rows get() = 4 + if (search.on) 1f else if (numberRow) .8f else 0f
+    private fun buttons() = bar + 4 * rh - 58 * dp
+
+    private fun drawResize(c: Canvas) {
+        fill.color = alpha(cBack, .88f)
+        c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fill)
+        fill.color = cHit
+        c.drawRect(0f, 0f, width.toFloat(), 3 * dp, fill)
+        c.drawRoundRect(width / 2f - 32 * dp, 0f, width / 2f + 32 * dp, 22 * dp, 11 * dp, 11 * dp, fill)
+        pen.color = cHitInk
+        pen.strokeWidth = 1.8f * dp
+        for (i in -1..1) c.drawLine(width / 2f - 9 * dp, (11 + i * 4) * dp, width / 2f + 9 * dp, (11 + i * 4) * dp, pen)
+        val y = buttons()
+        val mid = (22 * dp + y) / 2
+        pen.color = cText
+        pen.typeface = bold
+        pen.textSize = 22 * dp
+        c.drawText("${(tall * 100).roundToInt()}%", width / 2f, mid, pen)
+        pen.typeface = Typeface.DEFAULT
+        pen.textSize = 15 * dp
+        pen.color = cTextDim
+        c.drawText("Σύρε πάνω ή κάτω", width / 2f, mid + 24 * dp, pen)
+        for ((i, s) in listOf("Κανονικό", "Έτοιμο").withIndex()) {
+            r.set((.5f + i * 4.6f) * u, y, (4.9f + i * 4.6f) * u, y + 46 * dp)
+            fill.color = if (i == 0) cFn else cHit
+            c.drawRoundRect(r, 23 * dp, 23 * dp, fill)
+            pen.color = if (i == 0) ink(cFn) else cHitInk
+            c.drawText(s, r.centerX(), r.centerY() - (pen.ascent() + pen.descent()) / 2, pen)
+        }
+    }
+
+    private fun touchResize(e: MotionEvent) {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> if (e.y > buttons()) {
+                feel.tap()
+                if (e.x < width / 2) size(1f) else resizing = false
+                Prefs(context).set(Prefs.SIZE, (tall * 100).roundToInt())
+            } else { grab = e.rawY; grabbed = tall }
+            // Με τη θέση στην οθόνη: το ίδιο το πληκτρολόγιο μετακινείται κάτω από το δάχτυλο.
+            MotionEvent.ACTION_MOVE -> if (grab >= 0) size(grabbed + (grab - e.rawY) / (rows * natural()))
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (grab >= 0) {
+                grab = -1f
+                Prefs(context).set(Prefs.SIZE, (tall * 100).roundToInt())
+            }
+        }
+    }
+
+    private fun size(t: Float) {
+        tall = (t * 100).roundToInt().coerceIn(Prefs.SIZE.min, Prefs.SIZE.max) / 100f
+        requestLayout()
+        invalidate()
+    }
+
+    private fun drawPaste(c: Canvas) {
+        if (paste == 0) return
+        val hit = fingers.any { it.chip == PASTE }
+        val x = if (paste == 1) pasteWidth / 2 + dp else width - pasteWidth / 2 - dp
+        if (hit) {
+            fill.color = cHit
+            c.drawRoundRect(x - pasteWidth / 2 + 3 * dp, 5 * dp, x + pasteWidth / 2 - 3 * dp, chipBar - 3 * dp, 8 * dp, 8 * dp, fill)
+        }
+        board(c, x, chipBar / 2 + dp, if (hit) cHitInk else cTextDim)
+    }
+
     private fun drawBar(c: Canvas) {
         pen.textSize = 16 * dp
         val y = chipBar / 2 - (pen.ascent() + pen.descent()) / 2
+        drawPaste(c)
         note?.let {
             pen.typeface = bold
-            pen.color = cInk
-            c.drawText(it, width / 2f, y, pen)
+            pen.color = cText
+            c.drawText(fit(it, barTo - barFrom - 14 * dp), (barFrom + barTo) / 2, y, pen)
             return
         }
-        val w = width / 3f
+        clip?.let {
+            val hit = fingers.any { f -> f.chip == CLIP }
+            fill.color = if (hit) cHit else cFn
+            c.drawRoundRect(barFrom + 6 * dp, 6 * dp, barTo - 6 * dp, chipBar - 4 * dp, 18 * dp, 18 * dp, fill)
+            pen.typeface = Typeface.DEFAULT
+            pen.textSize = 15 * dp
+            val s = TextUtils.ellipsize(it, pen, barTo - barFrom - 68 * dp, TextUtils.TruncateAt.END).toString()
+            val half = pen.measureText(s) / 2
+            val mid = (barFrom + barTo) / 2 + 11 * dp
+            val color = if (hit) cHitInk else ink(cFn)
+            pen.color = color
+            c.drawText(s, mid, chipBar / 2 + dp - (pen.ascent() + pen.descent()) / 2, pen)
+            board(c, mid - half - 15 * dp, chipBar / 2 + dp, color)
+            return
+        }
+        val w = slot
         strip.slots.forEachIndexed { i, slot ->
             val hit = fingers.any { it.chip == i }
             if (hit && slot.chip != null) {
                 fill.color = cHit
-                r.set(i * w + 3 * dp, 5 * dp, (i + 1) * w - 3 * dp, chipBar - 3 * dp)
+                r.set(barFrom + i * w + 3 * dp, 5 * dp, barFrom + (i + 1) * w - 3 * dp, chipBar - 3 * dp)
                 c.drawRoundRect(r, 8 * dp, 8 * dp, fill)
             }
             // Το παλιό σβήνει όσο έρχεται το νέο, στο ίδιο σημείο: η θέση δεν αδειάζει ποτέ.
@@ -357,16 +529,16 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
             slot.chip?.let { word(c, it, i, w, t, hit) }
             if (i > 0 && chips.isNotEmpty()) {
                 fill.color = cFn
-                c.drawRect(i * w - dp / 2, 13 * dp, i * w + dp / 2, chipBar - 11 * dp, fill)
+                c.drawRect(barFrom + i * w - dp / 2, 13 * dp, barFrom + i * w + dp / 2, chipBar - 11 * dp, fill)
             }
         }
     }
 
     private fun word(c: Canvas, chip: Chip, i: Int, w: Float, a: Float, hit: Boolean) {
         pen.typeface = if (i == 1) bold else Typeface.DEFAULT
-        pen.color = alpha(if (hit) -1 else if (chip.kind == 'r') cDim else cInk, a)
+        pen.color = alpha(if (hit) cHitInk else if (chip.kind == 'r') cTextDim else cText, a)
         val s = fit(if (chip.kind == 'r') "«${chip.label}»" else chip.label, w - 14 * dp)
-        c.drawText(s, (i + .5f) * w, chipBar / 2 - (pen.ascent() + pen.descent()) / 2, pen)
+        c.drawText(s, barFrom + (i + .5f) * w, chipBar / 2 - (pen.ascent() + pen.descent()) / 2, pen)
     }
 
     /** Μικραίνει λίγο τα γράμματα· αν πάλι δεν χωρά, κρατά το τέλος, όπου είναι η λέξη που γράφεται. */
@@ -380,8 +552,15 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (resizing) { touchResize(e); return true }
         val i = e.actionIndex
-        val inPanel = page == Do.EMOJI && e.getY(i) < bar + 3 * rh
+        if (search.on) when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> if (e.getY(i) < bar) { search.down(e.getPointerId(i), e.getX(i), e.getY(i), e); return true }
+            MotionEvent.ACTION_MOVE -> e.findPointerIndex(search.finger).let { if (search.finger >= 0 && it >= 0) search.move(e.getX(it), e) }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> if (e.getPointerId(i) == search.finger) { search.up(e); return true }
+            MotionEvent.ACTION_CANCEL -> search.cancel()
+        }
+        val inPanel = page == Do.EMOJI && e.getY(i) < bar + 3 * rh && (e.getY(i) >= chipBar || e.getX(i) in barFrom..barTo)
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> if (inPanel) { panel.down(e.getPointerId(i), e.getX(i), e.getY(i), e); return true }
             MotionEvent.ACTION_MOVE -> e.findPointerIndex(panel.finger).let { if (panel.finger >= 0 && it >= 0) panel.move(e.getY(it), e) }
@@ -402,21 +581,21 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
     }
 
     private fun down(id: Int, x: Float, y: Float) {
-        tick()
         // Όποιο δάχτυλο κρατούσε γράμμα δεν μπορεί πια να το αλλάξει σε σύμβολο.
         // Το enter γράφεται στο σήκωμα· αν προλάβει άλλο δάχτυλο, γράφεται πρώτα αυτό.
         fingers.toList().forEach { if (it.options.isNotEmpty() || it.key?.act == Do.ENTER) up(it) else if (it.key?.act == Do.LETTER || it.key?.act == Do.SPACE) stop(it) }
         if (y < chipBar) {
-            val n = if (note != null) -1 else (x / (width / 3f)).toInt().coerceIn(0, 2)
+            feel.tap()
+            val n = if (paste > 0 && (x < barFrom || x >= barTo)) PASTE else if (note != null) -1 else if (clip != null) CLIP else ((x - barFrom) / slot).toInt().coerceIn(0, 2)
             val f = Finger(id, null, n, x, y)
             fingers += f
-            if (n >= 0) later(f, hold + 120) { val c = strip.at(n) ?: return@later; f.held = true; buzz(); out.pick(c, true) }
+            if (n in 0..2) later(f, hold + 120) { val c = strip.at(n) ?: return@later; f.held = true; feel.hold(); out.pick(c, true) }
             invalidate()
             return
         }
         val gx = x / u
         val gy = (y - bar) / rh
-        val row = kotlin.math.floor(gy).toInt().coerceIn(if (bar > chipBar) -1 else 0, 3)
+        val row = kotlin.math.floor(gy).toInt().coerceIn(if (numberRow) -1 else 0, 3)
         // Κάθε σημείο ανήκει σε κάποιο πλήκτρο· δεν υπάρχουν κενά.
         val k = keys.filter { it.row == row }.minByOrNull { if (gx < it.x) it.x - gx else if (gx > it.x + it.w) gx - it.x - it.w else 0f } ?: return
         // Στο όριο τελείας και enter κερδίζει η τελεία.
@@ -430,6 +609,7 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
         val f = Finger(id, k, -1, x, y)
         fingers += f
         released -= k
+        feel.tap(when (k.act) { Do.SPACE -> Feel.Tap.SPACE; Do.DEL -> Feel.Tap.DELETE; Do.ENTER -> Feel.Tap.ENTER; else -> Feel.Tap.KEY })
         when (k.act) {
             Do.LETTER -> if (k.label == ";" && gx < .8f) out.symbol(";") else {
                 out.letter(gx, gy * ROW)
@@ -438,7 +618,7 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
             Do.SPACE -> {
                 // Η μηχανή ξέρει το space από το 3 ως το 7, όσο φαρδύ κι αν ζωγραφίζεται.
                 out.letter(gx.coerceIn(3.1f, 6.9f), gy * ROW)
-                later(f, hold) { f.held = true; buzz(); out.undoLetter() }
+                later(f, hold) { f.held = true; feel.hold(); out.undoLetter() }
                 if (page != Do.LETTERS && page != Do.EMOJI) page = Do.LETTERS
             }
             Do.TEXT -> {
@@ -447,7 +627,8 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
             }
             Do.DEL -> { out.backspace(); repeat(f, 380) }
             Do.SHIFT -> out.shift()
-            Do.ENTER -> later(f, hold) { f.held = true; buzz(); page = if (page == Do.EMOJI) Do.LETTERS else Do.EMOJI }
+            Do.SEARCH -> { search.open(); page = Do.LETTERS }
+            Do.ENTER -> later(f, hold) { f.held = true; feel.hold(); page = if (page == Do.EMOJI) Do.LETTERS else Do.EMOJI }
             else -> page = k.act
         }
         invalidate()
@@ -465,7 +646,7 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
         f.options = l.reversed() + all[0] + r
         f.home = l.size
         f.pick = f.home
-        buzz()
+        feel.hold()
         invalidate()
     }
 
@@ -483,7 +664,7 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
             val n = if (d < .3f * u) 0 else 1 + ((d - .4f * u).coerceAtLeast(0f) / (.6f * u)).toInt()
             if (n != f.words) {
                 f.words = n
-                tick()
+                feel.step()
                 out.selectWords(n)
             }
             return
@@ -505,7 +686,8 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
     private fun up(f: Finger) {
         fingers -= f
         stop(f)
-        if (f.chip >= 0 && !f.held) strip.at(f.chip)?.let { out.pick(it, false) }
+        if (f.chip in 0..2 && !f.held) strip.at(f.chip)?.let { out.pick(it, false) }
+        if (f.chip == PASTE || f.chip == CLIP) out.paste()
         if (f.key?.act == Do.SPACE && !f.held && !f.moved) out.spaceUp()
         if (f.key?.act == Do.ENTER && !f.held) out.enter()
         if (f.words >= 0) out.eraseSelected()
@@ -528,14 +710,6 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
 
     private fun repeat(f: Finger, ms: Long): Unit = later(f, ms) { out.backspace(); repeat(f, 45) }
 
-    private fun tick() {
-        if (haptic > 0) performHapticFeedback(if (haptic == 1) HapticFeedbackConstants.CLOCK_TICK else HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)
-    }
-
-    private fun buzz() {
-        if (haptic > 0) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)
-    }
-
     fun flash(s: String) {
         note = s
         invalidate()
@@ -544,6 +718,9 @@ class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
 
     companion object {
         private const val SMILE = "☺\uFE0E"
+        private const val PASTE = 10
+        private const val CLIP = 11
+        private const val OPAQUE = 0xFF shl 24
         private val UP = floatArrayOf(0f, -8.5f, 8.5f, .5f, 4f, .5f, 4f, 7.5f, -4f, 7.5f, -4f, .5f, -8.5f, .5f)
         private val BACK = floatArrayOf(8f, -6f, 8f, 1.5f, -8f, 1.5f, -3.5f, -3f, -8f, 1.5f, -3.5f, 6f)
     }

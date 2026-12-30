@@ -17,8 +17,8 @@ android {
         applicationId = "com.kb.app"
         minSdk = 28
         targetSdk = 34
-        versionCode = (findProperty("code") as String?)?.toInt() ?: 5
-        versionName = "0.5"
+        versionCode = (findProperty("code") as String?)?.toInt() ?: 6
+        versionName = "0.6"
         // Από πού ενημερώνεται. Με -Pupdates=http://… δοκιμάζεται σε τοπικό διακομιστή.
         val updates = findProperty("updates") as String? ?: "https://github.com/ApollonGaitanos/my-keyboard/releases/latest/download/"
         buildConfigField("String", "UPDATES", "\"$updates\"")

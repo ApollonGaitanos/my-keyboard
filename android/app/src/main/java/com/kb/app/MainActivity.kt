@@ -15,18 +15,21 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import kotlin.concurrent.thread
 
 /** Ρυθμίσεις. Το πεδίο δοκιμής μένει πάντα ορατό πάνω, για να φαίνεται αμέσως κάθε αλλαγή. */
 class MainActivity : Activity() {
     private val prefs by lazy { Prefs(this) }
+    private val feel by lazy { Feel(this) }
     private val pad by lazy { (16 * resources.displayMetrics.density).toInt() }
     private lateinit var col: LinearLayout
-    private lateinit var words: LinearLayout
     private lateinit var setup: LinearLayout
     private lateinit var field: EditText
+    private lateinit var words: TextView
     private var version: TextView? = null
 
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -57,18 +60,23 @@ class MainActivity : Activity() {
             "2. Επιλογή πληκτρολογίου" to { getSystemService(InputMethodManager::class.java).showInputMethodPicker() },
         )) setup.addView(Button(this).apply { text = s.first; isAllCaps = false; setOnClickListener { s.second() } })
 
+        header("Το λεξικό μου")
+        words = row("Οι λέξεις που έμαθε", "Φορτώνει…") { startActivity(Intent(this, WordsActivity::class.java)) }
         for ((title, items) in Prefs.SECTIONS) {
             header(title)
-            for (i in items) if (i is Prefs.Toggle) toggle(i) else choice(i as Prefs.Choice)
+            for (i in items) when (i) {
+                is Prefs.Toggle -> toggle(i)
+                is Prefs.Choice -> choice(i)
+                is Prefs.Range -> range(i)
+                Prefs.COLORS -> row(Prefs.COLORS.title, Prefs.COLORS.about) { startActivity(Intent(this, ColorsActivity::class.java)) }
+                Prefs.RESIZE -> row(Prefs.RESIZE.title, Prefs.RESIZE.about) { resize() }
+            }
         }
         if (Updater.on) {
             header("Ενημερώσεις")
             toggle(Prefs.UPDATE)
             version = row("Έλεγχος τώρα", "") { update() }
         }
-        header("Το λεξικό μου")
-        row("Προσθήκη λέξης", "Ή κράτα πατημένη μια λέξη στην μπάρα") { add() }
-        words = column().also(col::addView)
         setContentView(root)
     }
 
@@ -112,6 +120,54 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Σύρσιμο για το περίπου, πάτημα στον αριθμό για το ακριβώς. */
+    private fun range(r: Prefs.Range) {
+        val value = text(r.show(prefs.get(r)), 17f, true).apply { setPadding(pad, 0, 0, 0) }
+        val bar = SeekBar(this).apply {
+            max = (r.max - r.min) / r.step
+            progress = (prefs.get(r) - r.min) / r.step
+            contentDescription = r.title
+            setPadding(pad / 2, pad / 2, pad / 2, pad / 2)
+        }
+        fun put(v: Int) {
+            prefs.set(r, v)
+            value.text = r.show(prefs.get(r))
+            // Κάθε σκαλί της δόνησης και του ήχου ακούγεται όπως θα είναι στα πλήκτρα.
+            if (r == Prefs.HAPTIC || r == Prefs.SOUND) { feel.apply(prefs); if (r == Prefs.HAPTIC) feel.step() else feel.sound() }
+        }
+        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) { if (user) put(r.min + p * r.step) }
+            override fun onStartTrackingTouch(s: SeekBar) = Unit
+            override fun onStopTrackingTouch(s: SeekBar) = refresh()
+        })
+        row(r.title, "", value) {
+            val e = EditText(this).apply {
+                inputType = InputType.TYPE_CLASS_NUMBER
+                setText(prefs.get(r).toString())
+                selectAll()
+            }
+            AlertDialog.Builder(this).setTitle("${r.title}: από ${r.min} έως ${r.max}").setView(e).setNegativeButton("Άκυρο", null).setPositiveButton("Εντάξει") { _, _ ->
+                e.text.toString().toIntOrNull()?.let {
+                    put(it)
+                    bar.progress = (prefs.get(r) - r.min) / r.step
+                    refresh()
+                }
+            }.show()
+        }
+        col.addView(bar)
+    }
+
+    /** Ανοίγει το πληκτρολόγιο με τη λαβή για το ύψος. */
+    private fun resize() {
+        val imm = getSystemService(InputMethodManager::class.java)
+        if (!chosen()) return Toast.makeText(this, "Διάλεξε πρώτα το «Πληκτρολόγιο» ως πληκτρολόγιο του κινητού", Toast.LENGTH_LONG).show()
+        KeyboardService.wantsResize = true
+        field.requestFocus()
+        // Αν είναι ήδη ανοιχτό ξαναρχίζει, αλλιώς εμφανίζεται.
+        imm.restartInput(field)
+        imm.showSoftInput(field, 0)
+    }
+
     /** Το ανοιχτό πληκτρολόγιο ξαναδιαβάζει τις ρυθμίσεις. */
     private fun refresh() {
         getSystemService(InputMethodManager::class.java).restartInput(field)
@@ -146,40 +202,20 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun add() {
-        val e = EditText(this).apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD }
-        AlertDialog.Builder(this).setTitle("Νέα λέξη").setView(e).setNegativeButton("Άκυρο", null).setPositiveButton("Προσθήκη") { _, _ ->
-            val w = e.text.toString().trim()
-            if (Engine.ready && w.isNotEmpty() && ' ' !in w) {
-                Engine.learn("", w, Engine.ADDED)
-                Engine.persist()
-                fill()
-            }
-        }.show()
-    }
+    private fun chosen() = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)?.startsWith("$packageName/") == true
 
     override fun onResume() {
         super.onResume()
         val on = getSystemService(InputMethodManager::class.java).enabledInputMethodList.any { it.packageName == packageName }
-        val chosen = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)?.startsWith("$packageName/") == true
-        setup.visibility = if (on && chosen) View.GONE else View.VISIBLE
-        Engine.start(this) { fill() }
+        setup.visibility = if (on && chosen()) View.GONE else View.VISIBLE
+        Engine.start(this) {
+            val n = Engine.learned().size
+            words.text = when (n) { 0 -> "Καμία ακόμα"; 1 -> "1 λέξη"; else -> "$n λέξεις" }
+        }
         say(when {
             prefs.updateWaits -> "Υπάρχει νέα έκδοση: πάτησε για εγκατάσταση"
             !packageManager.canRequestPackageInstalls() -> "Πάτησε μία φορά για να επιτρέψεις τις ενημερώσεις"
             else -> "Έχεις την έκδοση ${packageManager.getPackageInfo(packageName, 0).versionName}"
-        })
-    }
-
-    private fun fill() {
-        words.removeAllViews()
-        for (w in Engine.learned()) words.addView(text(w, 17f).apply {
-            setPadding(0, pad * 3 / 4, 0, pad * 3 / 4)
-            setOnClickListener {
-                AlertDialog.Builder(this@MainActivity).setMessage("Να σβηστεί το «$w» από το λεξικό σου;")
-                    .setPositiveButton("Σβήσιμο") { _, _ -> Engine.forget(w); Engine.persist(); fill() }
-                    .setNegativeButton("Άκυρο", null).show()
-            }
         })
     }
 }

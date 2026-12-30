@@ -30,6 +30,8 @@ class TestService : KeyboardService() {
     var info: EditorInfo? = null
     override fun getCurrentInputConnection() = ic
     override fun getCurrentInputEditorInfo() = info
+    /** Στα τεστ το πρόχειρο γράφει την ώρα με αυτό το ρολόι. */
+    override fun now() = SystemClock.uptimeMillis()
 }
 
 /** Πατά πραγματικά πλήκτρα στο View και διαβάζει τι έγραψε η υπηρεσία σε ένα EditText. */
@@ -179,6 +181,18 @@ class TypingTest {
         assertEquals("θα έρθω αύριο", text())
         repeat(20) { key(9.2f, 2) }
         assertEquals("", text())
+    }
+
+    /** Μετά από ενημέρωση η υπηρεσία ξεκινά με το πεδίο ήδη ανοιχτό και το πληκτρολόγιο κρυμμένο. */
+    @Test fun cursorMovesBeforeTheKeyboardIsShown() {
+        val fresh = Robolectric.buildService(TestService::class.java).create().get()
+        fresh.ic = s.ic
+        fresh.info = s.info
+        fresh.onStartInput(s.info!!, false)
+        fresh.onUpdateSelection(0, 0, 3, 3, -1, -1)
+        copy("κάτι")
+        pause(2100)
+        fresh.onFinishInput()
     }
 
     @Test fun passwordsAreLeftAlone() {
@@ -357,7 +371,7 @@ class TypingTest {
 
     @Test fun numberRowAndSizes() {
         Prefs(s).set(Prefs.NUMBERS, true)
-        Prefs(s).set(Prefs.HEIGHT, 4)
+        Prefs(s).set(Prefs.SIZE, 120)
         open()
         v.measure(MeasureSpec.makeMeasureSpec(1080, MeasureSpec.EXACTLY), 0)
         v.layout(0, 0, 1080, v.measuredHeight)
@@ -384,13 +398,267 @@ class TypingTest {
     }
 
     @Test fun settingsScreen() {
-        val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
-        val d = a.window.decorView
-        d.measure(MeasureSpec.makeMeasureSpec(1080, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(4600, MeasureSpec.EXACTLY))
-        d.layout(0, 0, 1080, 4600)
-        val b = Bitmap.createBitmap(1080, 4600, Bitmap.Config.ARGB_8888)
+        screen(MainActivity::class.java, "settings", 6000)
+    }
+
+    private fun <A : android.app.Activity> screen(c: Class<A>, name: String, tall: Int): A {
+        val a = Robolectric.buildActivity(c).setup().get()
+        screen(a.window.decorView, name, tall)
+        return a
+    }
+
+    private fun screen(d: android.view.View, name: String, tall: Int) {
+        d.measure(MeasureSpec.makeMeasureSpec(1080, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(tall, MeasureSpec.EXACTLY))
+        d.layout(0, 0, 1080, tall)
+        val b = Bitmap.createBitmap(1080, tall, Bitmap.Config.ARGB_8888)
         d.draw(Canvas(b))
-        File(System.getProperty("shots")!!, "settings.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        File(System.getProperty("shots")!!, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    /** Ξαναμετρά το πληκτρολόγιο, όπως κάνει το σύστημα όταν αλλάζει ύψος. */
+    private fun fit() {
+        v.measure(MeasureSpec.makeMeasureSpec(1080, MeasureSpec.EXACTLY), 0)
+        v.layout(0, 0, 1080, v.measuredHeight)
+    }
+
+    private val clipboard get() = RuntimeEnvironment.getApplication().getSystemService(android.content.ClipboardManager::class.java)
+
+    private fun copy(t: String, secret: Boolean = false) {
+        pause(10)
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("", t).apply {
+            if (secret) description.extras = android.os.PersistableBundle().apply { putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true) }
+        })
+        pause(10)
+    }
+
+    /** Το κουμπί δεξιά στην μπάρα. */
+    private fun pasteKey() = tap(1080 - 50f, top / 2)
+
+    @Test fun copiedTextIsOfferedUntilSomethingIsTyped() {
+        copy("Οδός Ερμού 15,\n Αθήνα")
+        assertEquals("Οδός Ερμού 15, Αθήνα", v.clip)
+        shot("clip")
+        tap(400f, top / 2)
+        assertEquals("Οδός Ερμού 15,\n Αθήνα", text())
+        assertEquals(null, v.clip)
+        // Μία φορά: στο επόμενο πεδίο δεν ξαναβγαίνει.
+        open()
+        assertEquals(null, v.clip)
+        copy("άλλο")
+        open()
+        assertEquals("άλλο", v.clip)
+        type("ν")
+        assertEquals(null, v.clip)
+        type("αι")
+        assertEquals("ναι", text())
+        copy("μυστικός κωδικός", true)
+        assertEquals("••••••••", v.clip)
+        Prefs(s).set(Prefs.CLIP, false)
+        open()
+        assertEquals(null, v.clip)
+    }
+
+    @Test fun pasteButtonIsAlwaysThere() {
+        copy("grzbl")
+        type("καλημερα ")
+        pasteKey()
+        assertEquals("καλημέρα grzbl", text())
+        type(" ναι ")
+        assertEquals("καλημέρα grzbl ναι ", text())
+        assertEquals("το επικολλημένο δεν μπαίνει στο λεξικό", emptyList<String>(), Engine.learned())
+        // Και πάνω από τα emoji, και σε κωδικούς.
+        v.page = KeyboardView.Do.EMOJI
+        shot("emoji-paste")
+        pasteKey()
+        assertEquals("καλημέρα grzbl ναι grzbl", text())
+        open(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        pasteKey()
+        assertEquals("grzbl", text())
+        // Στη μέση μιας λέξης που διορθώνεται: κλειδώνει όπως φαίνεται.
+        open()
+        type("καλημ")
+        val shown = text()
+        pasteKey()
+        assertEquals(shown + "grzbl", text())
+        Prefs(s).set(Prefs.PASTE, 1)
+        open()
+        shot("paste-left")
+        tap(50f, top / 2)
+        assertEquals("grzbl", text())
+        Prefs(s).set(Prefs.PASTE, 0)
+        open()
+        type("ναι")
+        tap(1080 - 50f, top / 2)
+        assertTrue(text(), "grzbl" !in text())
+    }
+
+    /** Περιμένει να φορτώσουν τα emoji και τα ονόματά τους στο παρασκήνιο. */
+    private fun waitForNames() {
+        val end = System.nanoTime() + 10_000_000_000
+        do { Thread.sleep(25); pause(5) } while (v.names == null && System.nanoTime() < end)
+        assertTrue("δεν φόρτωσαν τα ονόματα", v.names != null)
+    }
+
+    @Test fun emojiSearch() {
+        type("ναι ")
+        v.page = KeyboardView.Do.EMOJI
+        waitForNames()
+        key(2.1f, 3)
+        fit()
+        assertTrue(v.searching)
+        top += rh
+        type("γελιο")
+        shot("search")
+        assertTrue("${v.found}", "😂" in v.found.take(8))
+        assertEquals("η αναζήτηση δεν γράφει στην εφαρμογή", "ναι ", text())
+        // Πρώτο αποτέλεσμα, με άγγιγμα.
+        val first = v.found[0]
+        tap(70f, top - rh / 2)
+        assertEquals("ναι $first", text())
+        repeat(5) { key(9.2f, 2) }
+        type("καρδιεσ")
+        assertTrue("${v.found}", v.found.take(12).any { "❤" in it || it == "💕" || it == "💙" })
+        assertEquals("ναι $first", text())
+        // Το ✕ γυρνά στα emoji.
+        tap(1080 - 50f, 50f)
+        assertTrue(!v.searching)
+        assertEquals(KeyboardView.Do.EMOJI, v.page)
+        fit()
+        top -= rh
+        key(.6f, 3)
+        type(" ναι")
+        assertEquals("ναι $first ναι", text())
+    }
+
+    @Test fun emojiSearchBothLanguages() {
+        waitForNames()
+        val n = v.names!!
+        for ((q, e) in listOf("σκύλος" to "🐶", "πίτσα" to "🍕", "φωτιά" to "🔥", "ήλιος" to "☀️", "dog" to "🐶", "pizza" to "🍕", "Ελλάδα" to "🇬🇷", "καφέ" to "☕", "γενέθλια" to "🎂", "love" to "❤️", "μπράβο" to "👍"))
+            assertTrue("$q: ${n.find(q, emptyList()).take(12)}", e in n.find(q, emptyList()).take(12))
+        assertEquals(emptyList<String>(), n.find("ξψζ", emptyList()))
+    }
+
+    @Test fun heightByDragging() {
+        KeyboardService.wantsResize = true
+        open()
+        assertTrue(v.resizing)
+        shot("resize")
+        val h = v.height
+        fun drag(a: Int, y: Float) = send(a, 540f, y).also { fit() }
+        // 200 px πάνω, σε δύο βήματα. Το View μεγαλώνει προς τα πάνω: η θέση στην οθόνη είναι του δαχτύλου.
+        drag(MotionEvent.ACTION_DOWN, 100f)
+        drag(MotionEvent.ACTION_MOVE, 0f)
+        drag(MotionEvent.ACTION_MOVE, -100f)
+        drag(MotionEvent.ACTION_UP, -100f)
+        assertTrue("${v.height - h}", v.height - h in 195..205)
+        assertTrue(Prefs(s).get(Prefs.SIZE) > 125)
+        shot("resize-tall")
+        val saved = v.height
+        send(MotionEvent.ACTION_DOWN, 750f, v.height - 80f); send(MotionEvent.ACTION_UP, 750f, v.height - 80f)
+        assertTrue(!v.resizing)
+        assertEquals("η λαβή δεν γράφει", "", text())
+        open()
+        fit()
+        assertEquals(saved, v.height)
+        assertTrue(!v.resizing)
+        rh *= Prefs(s).get(Prefs.SIZE) / 100f
+        type("καλημερα")
+        assertEquals("καλημέρα", text())
+        // Τα όρια δεν ξεπερνιούνται.
+        KeyboardService.wantsResize = true
+        open()
+        send(MotionEvent.ACTION_DOWN, 540f, 100f); send(MotionEvent.ACTION_MOVE, 540f, 9000f); send(MotionEvent.ACTION_UP, 540f, 9000f)
+        assertEquals(Prefs.SIZE.min, Prefs(s).get(Prefs.SIZE))
+        fit()
+        shot("resize-small")
+    }
+
+    @Test fun holdTimeInMilliseconds() {
+        Prefs(s).set(Prefs.HOLD, 600)
+        open()
+        type("τ")
+        key(2.5f, 0, 500)
+        assertEquals("τε", text().map(::bare).joinToString(""))
+        open()
+        type("τι")
+        val y = top + .5f * rh
+        send(MotionEvent.ACTION_DOWN, 2.5f * u, y); pause(650)
+        send(MotionEvent.ACTION_MOVE, 3.6f * u, y); send(MotionEvent.ACTION_UP, 3.6f * u, y)
+        assertEquals("τι3", text())
+    }
+
+    /** Οι επιλογές που είχε ο χρήστης στην 0.5 γίνονται αριθμοί. */
+    @Test fun oldSettingsAreKept() {
+        val sp = RuntimeEnvironment.getApplication().getSharedPreferences("kb", 0)
+        sp.edit().putInt("height", 3).putInt("hold", 2).putInt("haptic", 0).apply()
+        val p = Prefs(s)
+        assertEquals(listOf(110, 420, 0), listOf(p.get(Prefs.SIZE), p.get(Prefs.HOLD), p.get(Prefs.HAPTIC)))
+        p.set(Prefs.HOLD, 350)
+        assertEquals(350, p.get(Prefs.HOLD))
+        sp.edit().clear().apply()
+        assertEquals(listOf(100, 300, 60), listOf(p.get(Prefs.SIZE), p.get(Prefs.HOLD), p.get(Prefs.HAPTIC)))
+    }
+
+    @Test fun keysVibrateAndSound() {
+        val app = RuntimeEnvironment.getApplication()
+        val vib = shadowOf(app.getSystemService(android.os.VibratorManager::class.java).defaultVibrator)
+        vib.setHasVibrator(true)
+        vib.setHasAmplitudeControl(true)
+        Prefs(s).set(Prefs.HAPTIC, 50)
+        open()
+        type("ν")
+        assertTrue("δεν δόνησε", vib.milliseconds > 0 || vib.primitiveSegmentsInPrimitiveEffects?.isNotEmpty() == true)
+        assertEquals(android.os.VibrationAttributes.USAGE_PHYSICAL_EMULATION, vib.vibrationAttributesFromLastVibration?.let { (it as android.os.VibrationAttributes).usage })
+    }
+
+    @Test fun colorsAndBorders() {
+        Prefs(s).set(Prefs.BORDERS, false)
+        open()
+        type("καλημερα τι")
+        shot("borderless")
+        Prefs(s).set(Prefs.BACK, 0xFF241017.toInt()); Prefs(s).set(Prefs.KEYS, 0xFF43212D.toInt()); Prefs(s).set(Prefs.HIT, 0xFFD14D72.toInt())
+        open()
+        type("καλημερα τι")
+        shot("borderless-wine")
+        Prefs(s).set(Prefs.BORDERS, true)
+        open()
+        type("καλημερα τι")
+        shot("wine")
+        assertTrue("σκούρο φόντο, άρα άσπρα κουμπιά κάτω", v.night)
+        // Ένα χρώμα με ανάποδη φωτεινότητα από το θέμα διαβάζεται.
+        Prefs(s).set(Prefs.BACK, 0xFFF6DDE3.toInt()); Prefs(s).set(Prefs.KEYS, 0xFF202020.toInt()); Prefs(s).set(Prefs.HIT, 0xFFFFE66D.toInt())
+        open()
+        type("καλημερα τι")
+        slide(center('ι')!!.first, 0, -.0f, "odd")
+        assertTrue(!v.night)
+        assertEquals(0xFFFFE66D.toInt(), v.hitColor)
+    }
+
+    @Test fun dictionaryScreen() {
+        for (w in listOf("Βαγγέλης", "αράζω", "άραγμα", "μπουγάτσα", "gym", "setup", "Βόλος", "ωραίος")) Engine.learn("", "${w}ξ".takeIf { w[0].code >= 0x370 } ?: "${w}x", Engine.ADDED)
+        val a = screen(WordsActivity::class.java, "words", 1900)
+        val list = find<android.widget.ListView>(a.window.decorView)!!.adapter
+        val rows = (0 until list.count).map { (list.getItem(it) as Pair<*, *>).second }
+        assertEquals(listOf("Α", "άραγμαξ", "αράζωξ", "Β", "Βαγγέληςξ", "Βόλοςξ", "Μ", "μπουγάτσαξ", "Ω", "ωραίοςξ"), rows)
+        find<EditText>(a.window.decorView)!!.setText("gy")
+        assertEquals(2, list.count)
+        assertEquals("gymx", (list.getItem(1) as Pair<*, *>).second)
+        for (w in Engine.learned()) Engine.forget(w)
+    }
+
+    private inline fun <reified V : android.view.View> find(root: android.view.View): V? {
+        val todo = ArrayDeque(listOf(root))
+        while (todo.isNotEmpty()) {
+            val x = todo.removeFirst()
+            if (x is V) return x
+            if (x is android.view.ViewGroup) for (i in 0 until x.childCount) todo += x.getChildAt(i)
+        }
+        return null
+    }
+
+    @Test fun colorsScreen() {
+        val a = screen(ColorsActivity::class.java, "colors", 2200)
+        assertTrue(find<KeyboardView>(a.window.decorView) != null)
     }
 
     /** Η μπάρα το λέει μία φορά, όχι σε κάθε άνοιγμα. */
@@ -514,8 +782,8 @@ class TypingTest {
         shot("emoji2")
         pause(900)
         assertEquals("21😂🤣", text())
-        // Κατηγορία: το φαγητό είναι η πέμπτη καρτέλα.
-        tap(4.5f * 108, top / 2)
+        // Κατηγορία: το φαγητό είναι η πέμπτη καρτέλα, δίπλα στο κουμπί επικόλλησης.
+        tap(4.5f * (1080 - 40 * 2.625f) / 10, top / 2)
         repeat(30) { pause(16); shot("emoji3") }
         tap(cell * .5f, first)
         assertEquals("21😂🤣🍇", text())

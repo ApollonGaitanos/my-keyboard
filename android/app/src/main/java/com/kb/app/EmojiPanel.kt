@@ -19,7 +19,7 @@ import kotlin.math.abs
  * Όλα τα emoji σε μία συνεχή λίστα που κυλά, με τις κατηγορίες πάνω. Ζωγραφίζεται μέσα στο [KeyboardView]:
  * μόνο όσα φαίνονται, χωρίς άλλα Views.
  */
-class EmojiPanel(private val view: View, private val prefs: Prefs, private val pick: (String) -> Unit) {
+class EmojiPanel(private val view: View, private val prefs: Prefs, private val named: (EmojiNames) -> Unit, private val pick: (String) -> Unit) {
     private class Group(val name: String, val icon: String, val items: List<String>)
     private class Line(val y: Float, val header: String?, val items: List<String>, val group: Int)
 
@@ -36,6 +36,8 @@ class EmojiPanel(private val view: View, private val prefs: Prefs, private val p
     private var total = 0f
 
     private var width = 0
+    private var from = 0f
+    private var to = 0f
     private var top = 0f
     private var bottom = 0f
     private var cell = 1f
@@ -67,10 +69,15 @@ class EmojiPanel(private val view: View, private val prefs: Prefs, private val p
                 Group(name, ICONS[i], items.split(' ').filter(p::hasGlyph))
             }
             main.post { all = g; if (width > 0) open() }
+            val names = EmojiNames(view.resources.openRawResource(R.raw.emoji_names).use { it.readBytes().decodeToString() }, p::hasGlyph)
+            main.post { named(names) }
         }
     }
 
-    fun layout(width: Int, top: Float, bottom: Float) {
+    /** Οι κατηγορίες πιάνουν από το [from] ως το [to]· δίπλα τους είναι το κουμπί επικόλλησης. */
+    fun layout(width: Int, top: Float, bottom: Float, from: Float, to: Float) {
+        this.from = from
+        this.to = to
         if (this.width == width && this.top == top && this.bottom == bottom) return
         this.width = width
         this.top = top
@@ -113,18 +120,18 @@ class EmojiPanel(private val view: View, private val prefs: Prefs, private val p
         if (moving) offset = scroller.currY.toFloat().coerceIn(0f, end())
         if (groups.isEmpty()) return true
         // Κατηγορίες
-        val w = width / groups.size.toFloat()
+        val w = (to - from) / groups.size
         val now = current()
         pen.typeface = Typeface.DEFAULT
         groups.forEachIndexed { i, g ->
             pen.textSize = 19 * dp
             pen.color = ink
             pen.alpha = if (i == now) 255 else 120
-            c.drawText(g.icon, (i + .5f) * w, top / 2 - (pen.ascent() + pen.descent()) / 2, pen)
+            c.drawText(g.icon, from + (i + .5f) * w, top / 2 - (pen.ascent() + pen.descent()) / 2, pen)
         }
         pen.alpha = 255
         fill.color = hit
-        c.drawRoundRect((now + .22f) * w, top - 5 * dp, (now + .78f) * w, top - 2.5f * dp, 2 * dp, 2 * dp, fill)
+        c.drawRoundRect(from + (now + .22f) * w, top - 5 * dp, from + (now + .78f) * w, top - 2.5f * dp, 2 * dp, 2 * dp, fill)
         fill.color = line
         c.drawRect(0f, top - dp / 2, width.toFloat(), top + dp / 2, fill)
 
@@ -199,7 +206,7 @@ class EmojiPanel(private val view: View, private val prefs: Prefs, private val p
         speed = null
         if (downY < top) {
             v?.recycle()
-            if (groups.isNotEmpty() && y < top + slop) jump((x / (width / groups.size.toFloat())).toInt().coerceIn(groups.indices))
+            if (groups.isNotEmpty() && y < top + slop) jump(((x - from) / ((to - from) / groups.size)).toInt().coerceIn(groups.indices))
             return
         }
         if (dragging) {

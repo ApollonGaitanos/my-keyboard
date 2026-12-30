@@ -18,10 +18,14 @@
 ## Android
 
 `ANDROID_HOME=… NDK_BIN=…/toolchains/llvm/prebuilt/linux-x86_64/bin android/build.sh assembleRelease`
-Οι ρυθμίσεις ορίζονται όλες στο `Prefs.kt`. Διορθώνονται ακόμα μόνο οι 2 τελευταίες λέξεις (`Params.keep`):
+Οι ρυθμίσεις ορίζονται όλες στο `Prefs.kt` και η οθόνη τους (`MainActivity.kt`) χτίζεται από εκεί. Το `ColorsActivity.kt` είναι τα χρώματα
+και το `WordsActivity.kt` το προσωπικό λεξικό. Διορθώνονται ακόμα μόνο οι 2 τελευταίες λέξεις (`Params.keep`):
 στη μέτρηση `eval … dev … quick=1 keep=2` η ακρίβεια είναι ίδια με το χωρίς όριο.
 Το `Strip.kt` αποφασίζει τι δείχνει η μπάρα και πότε αλλάζει, ώστε να μην τρεμοπαίζει. Το `EmojiPanel.kt` είναι η λίστα
 των emoji· τα σύμβολα είναι στο `res/raw/emoji.txt`, από το πακέτο unicode-emoji-json (MIT).
+Το `EmojiSearch.kt` τα βρίσκει με ελληνικές ή αγγλικές λέξεις. Τα ονόματα είναι στο `res/raw/emoji_names.txt`, από το
+[Unicode CLDR](https://github.com/unicode-org/cldr-json) (άδεια στο `data/unicode-license.txt`), και τα φτιάχνει το `data/emoji_names.py`.
+Το `Feel.kt` είναι η δόνηση και ο ήχος των πλήκτρων.
 
 Το `Stage.kt` ζωγραφίζει τις κινήσεις μέσα στο κείμενο των εφαρμογών, σε διάφανο στρώμα από πάνω τους.
 Το `Updater.kt` ενημερώνει την εφαρμογή από τις εκδόσεις αυτού του repo. Νέα έκδοση: ανέβασε `versionCode` και

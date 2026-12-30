@@ -1,7 +1,10 @@
 package com.kb.app
 
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.inputmethodservice.InputMethodService
 import android.icu.text.BreakIterator
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -45,6 +48,13 @@ fun center(ch: Char): Pair<Float, Float>? {
     val q = if (i >= 0 && c != ';') 'a' + i else c
     val row = ROWS.indexOfFirst { q in it }
     return if (row < 0) null else LEFT[row] + ROWS[row].indexOf(q) to (row + .5f) * ROW
+}
+
+/** Το γράμμα στο οποίο έπεσε το άγγιγμα, χωρίς διόρθωση. */
+fun letterAt(greek: Boolean, x: Float, y: Float): Char {
+    val row = (y / ROW).toInt().coerceIn(0, 2)
+    val s = (if (greek) listOf(";ςερτυθιοπ", "ασδφγηξκλ", "ζχψωβνμ") else ROWS)[row]
+    return s[(x - LEFT[row] + .5f).toInt().coerceIn(s.indices)]
 }
 
 fun upper(s: String) = s.uppercase().map { c -> val i = ACCENTED.indexOf(c); if (i < 0) c else "ΑΕΗΙΟΥΩ"[i] }.joinToString("")
@@ -91,6 +101,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
     override fun onCreate() {
         super.onCreate()
         Updater.schedule(this)
+        clipboard?.addPrimaryClipChangedListener(copied)
         greek = prefs.greek
         Engine.start(this) {
             Engine.greek(greek)
@@ -172,6 +183,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
 
     override fun onDestroy() {
         asking.shutdown()
+        clipboard?.removePrimaryClipChangedListener(copied)
         super.onDestroy()
     }
 
@@ -201,7 +213,11 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
+        view.closeSearch()
         view.apply(prefs)
+        view.resizing = wantsResize
+        wantsResize = false
+        offer()
         paintNavigation()
         view.enterLabel = when (action(info)) {
             EditorInfo.IME_ACTION_SEARCH -> "⌕"
@@ -226,6 +242,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
 
     override fun onFinishInputView(finishing: Boolean) {
         if (::stage.isInitialized) stage.reset()
+        if (::view.isInitialized) view.resizing = false
         super.onFinishInputView(finishing)
     }
 
@@ -303,6 +320,8 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
 
     /** Νέα σύνθεση στο σημείο του κέρσορα. */
     private fun restart() {
+        // Ο κέρσορας μπορεί να κινηθεί πριν εμφανιστεί ποτέ το πληκτρολόγιο, π.χ. αμέσως μετά από ενημέρωση.
+        if (!::view.isInitialized) return
         sync()
         if (view.shift != 2) view.shift = if (sentenceStart()) 1 else 0
         if (!Engine.ready || plain) {
@@ -409,10 +428,11 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
 
     override fun letter(x: Float, y: Float) {
         val space = y >= 3 * ROW
+        if (!space) forgetClip()
         last = Last.TEXT
         selected = false
         if (plain || !Engine.ready) {
-            val c = if (space) ' ' else nearest(x, y)
+            val c = if (space) ' ' else letterAt(view.greek, x, y)
             put(if (view.shift > 0) c.uppercase() else c.toString())
             if (view.shift == 1) view.shift = 0
             return
@@ -467,7 +487,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
         for ((i, a) in intArrayOf(0x66, 0x4C, 0x32, 0x18, 0).withIndex()) later.postDelayed({
             if (run == flashing && shown == s) {
                 val t = styled(s)
-                if (a > 0) t.setSpan(BackgroundColorSpan(a shl 24 or 0x2F80D8), start.coerceAtLeast(0), s.trimEnd().length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                if (a > 0) t.setSpan(BackgroundColorSpan(a shl 24 or (view.hitColor and 0xFFFFFF)), start.coerceAtLeast(0), s.trimEnd().length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 edited(0)
                 currentInputConnection?.setComposingText(t, 1)
             }
@@ -502,12 +522,6 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
-    private fun nearest(x: Float, y: Float): Char {
-        val row = (y / ROW).toInt().coerceIn(0, 2)
-        val s = (if (view.greek) listOf(";ςερτυθιοπ", "ασδφγηξκλ", "ζχψωβνμ") else ROWS)[row]
-        return s[(x - LEFT[row] + .5f).toInt().coerceIn(s.indices)]
-    }
-
     override fun undoLetter() {
         when (last) {
             Last.TOUCH -> dropTouch()
@@ -519,6 +533,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun spaceUp() {
+        forgetClip()
         if (last == Last.DOT) symbol(".")
         last = Last.TOUCH
     }
@@ -533,6 +548,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun symbol(s: String) {
+        forgetClip()
         sync()
         val typed = shown.endsWith(" ") || (shown.isEmpty() && !autoSpace && tail.length > 1 && tail.endsWith(" ") && tail[tail.length - 2].isLetter())
         // « :)» και « ;)»: το κενό που έβαλε ο χρήστης πριν από το χαμόγελο μένει.
@@ -703,8 +719,53 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
-    private companion object {
-        val SPACED = setOf(".", ",", "!", "?", ";", ":", "…", ")")
-        val PUNCTUATION = setOf(".", ",", "!", "?", ";", ":", ")", "…", "»")
+    private val clipboard by lazy { getSystemService(ClipboardManager::class.java) }
+    private val copied = ClipboardManager.OnPrimaryClipChangedListener { if (::view.isInitialized) offer() }
+
+    /** Δείχνει στην μπάρα ό,τι αντιγράφηκε την τελευταία ώρα, αν από τότε δεν γράφτηκε κάτι άλλο. */
+    private fun offer() {
+        val d = clipboard?.primaryClipDescription
+        val fresh = prefs.get(Prefs.CLIP) && d != null && d.timestamp > prefs.clipSeen && now() - d.timestamp < 3600_000
+        val secret = Build.VERSION.SDK_INT >= 33 && d?.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true
+        view.clip = if (!fresh) null else clipText()?.let { if (secret) "••••••••" else it.trim().take(120).replace(Regex("\\s+"), " ") }?.ifEmpty { null }
+    }
+
+    protected open fun now() = System.currentTimeMillis()
+
+    private fun clipText(): String? {
+        val d = clipboard?.primaryClipDescription ?: return null
+        return if (d.hasMimeType("text/*")) clipboard?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.ifEmpty { null } else null
+    }
+
+    private fun forgetClip() {
+        if (view.clip == null) return
+        view.clip = null
+        prefs.clipSeen = clipboard?.primaryClipDescription?.timestamp ?: return
+    }
+
+    override fun paste() {
+        val s = clipText()
+        forgetClip()
+        sync()
+        if (s != null) {
+            // Ό,τι γραφόταν κλειδώνει όπως φαίνεται· το επικολλημένο δεν το μαθαίνει το λεξικό.
+            finish(s)
+            autoSpace = false
+            last = Last.SWALLOWED
+            return restart()
+        }
+        if (clipboard?.hasPrimaryClip() != true) return view.flash("Δεν έχεις αντιγράψει κάτι")
+        // Εικόνα ή αρχείο: το αναλαμβάνει η εφαρμογή, αν μπορεί.
+        finish()
+        currentInputConnection?.performContextMenuAction(android.R.id.paste)
+        stale = true
+        restart()
+    }
+
+    companion object {
+        /** Το ζητούν οι ρυθμίσεις: στο επόμενο άνοιγμα φαίνεται η λαβή για το ύψος. */
+        var wantsResize = false
+        private val SPACED = setOf(".", ",", "!", "?", ";", ":", "…", ")")
+        private val PUNCTUATION = setOf(".", ",", "!", "?", ";", ":", ")", "…", "»")
     }
 }
