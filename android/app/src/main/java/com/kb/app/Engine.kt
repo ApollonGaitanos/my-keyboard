@@ -1,0 +1,84 @@
+package com.kb.app
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import java.io.File
+import java.util.zip.GZIPInputStream
+import kotlin.concurrent.thread
+
+/** Η μηχανή διόρθωσης σε Rust. */
+object Engine {
+    const val TYPED = 1f
+    const val PICKED = 1.5f
+    const val ADDED = 6f
+
+    @Volatile private var loading = false
+    var ready = false
+        private set
+    private val waiting = mutableListOf<() -> Unit>()
+    private val main = Handler(Looper.getMainLooper())
+    private lateinit var userFile: File
+
+    /** Φορτώνει στο παρασκήνιο· το [done] τρέχει στο κύριο νήμα. */
+    fun start(ctx: Context, done: () -> Unit) {
+        if (ready) return done()
+        waiting += done
+        if (loading) return
+        loading = true
+        val app = ctx.applicationContext
+        userFile = File(app.filesDir, "user.txt")
+        thread {
+            System.loadLibrary("kbengine")
+            val stamp = app.packageManager.getPackageInfo(app.packageName, 0).lastUpdateTime
+            val model = File(app.filesDir, "model-$stamp")
+            if (!model.exists()) {
+                app.filesDir.listFiles { f -> f.name.startsWith("model-") }?.forEach { it.delete() }
+                val tmp = File(app.filesDir, "tmp")
+                GZIPInputStream(app.assets.open("model.bin"), 1 shl 16).use { i -> tmp.outputStream().use { i.copyTo(it, 1 shl 16) } }
+                tmp.renameTo(model)
+            }
+            val ok = load(model.path)
+            val user = if (userFile.exists()) userFile.readText() else ""
+            main.post {
+                loading = false
+                if (ok) {
+                    loadUser(user)
+                    ready = true
+                    waiting.forEach { it() }
+                }
+                waiting.clear()
+            }
+        }
+    }
+
+    /** Γράφει πρώτα σε προσωρινό αρχείο, ώστε να μη χαθεί το λεξικό αν διακοπεί. */
+    fun persist() {
+        if (!ready) return
+        val s = saveUser()
+        thread {
+            synchronized(this) {
+                val tmp = File(userFile.path + ".tmp")
+                tmp.writeText(s)
+                tmp.renameTo(userFile)
+            }
+        }
+    }
+
+    fun learned(): List<String> =
+        if (!ready) emptyList()
+        else saveUser().lineSequence().map { it.split(' ') }.filter { it.size == 3 && it[0] == "w" && it[2].toFloat() >= 3f }.map { it[1] }.sorted().toList()
+
+    @JvmStatic private external fun load(path: String): Boolean
+    @JvmStatic private external fun loadUser(s: String)
+    @JvmStatic private external fun saveUser(): String
+    @JvmStatic external fun greek(on: Boolean)
+    @JvmStatic external fun begin(before: String)
+    @JvmStatic external fun touch(x: Float, y: Float)
+    @JvmStatic external fun accent(c: String)
+    @JvmStatic external fun backspace()
+    @JvmStatic external fun freeze(n: Int)
+    @JvmStatic external fun state(): String
+    @JvmStatic external fun learn(before: String, text: String, weight: Float)
+    @JvmStatic external fun forget(word: String)
+}

@@ -1,0 +1,13 @@
+target
+model/
+.gradle
+.kotlin
+android/build
+android/app/build
+android/local.properties
+# Παράγονται από το build.sh
+android/app/src/main/assets
+android/app/src/main/jniLibs
+# Το κλειδί υπογραφής δεν ανεβαίνει ποτέ
+*.jks
+*.keystore

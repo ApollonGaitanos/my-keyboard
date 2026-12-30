@@ -1,0 +1,559 @@
+package com.kb.app
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Looper
+import android.os.SystemClock
+import android.text.InputType
+import android.view.MotionEvent
+import android.view.View.MeasureSpec
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputConnectionWrapper
+import android.widget.EditText
+import java.io.File
+import java.util.concurrent.TimeUnit
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+class TestService : KeyboardService() {
+    var ic: InputConnection? = null
+    var info: EditorInfo? = null
+    override fun getCurrentInputConnection() = ic
+    override fun getCurrentInputEditorInfo() = info
+}
+
+/** Πατά πραγματικά πλήκτρα στο View και διαβάζει τι έγραψε η υπηρεσία σε ένα EditText. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-420dpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class TypingTest {
+    private lateinit var s: TestService
+    private lateinit var v: KeyboardView
+    private lateinit var e: EditText
+    /** Πόσα πατήματα αργούν οι ειδοποιήσεις, και πόσο απέχουν τα πατήματα. */
+    private var lag = 0
+    private var gap = 60L
+    private var sync = false
+    private var ime = 0
+    private var sends = 0
+    private val reports = ArrayList<Int>()
+    private var u = 0f
+    private var top = 0f
+    private var rh = 0f
+
+    private fun open(type: Int = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE, text: String = "") {
+        e = EditText(RuntimeEnvironment.getApplication()).apply { inputType = type; setText(text); setSelection(text.length) }
+        val info = EditorInfo().apply { imeOptions = ime }
+        // Όταν το πεδίο είναι στην ίδια διεργασία, η ειδοποίηση έρχεται μέσα από την κλήση.
+        s.ic = object : InputConnectionWrapper(e.onCreateInputConnection(info), false) {
+            fun tell(ok: Boolean): Boolean {
+                if (sync) s.onUpdateSelection(0, 0, e.selectionStart, e.selectionEnd, -1, -1)
+                return ok
+            }
+            override fun setComposingText(t: CharSequence?, p: Int) = tell(super.setComposingText(t, p))
+            override fun performEditorAction(a: Int): Boolean { sends++; return true }
+            override fun commitText(t: CharSequence?, p: Int) = tell(super.commitText(t, p))
+            override fun deleteSurroundingText(a: Int, b: Int) = tell(super.deleteSurroundingText(a, b))
+        }
+        s.info = info
+        s.onStartInput(info, false)
+        s.onStartInputView(info, false)
+    }
+
+    @Before fun start() {
+        s = Robolectric.buildService(TestService::class.java).create().get()
+        val stage = s.onCreateInputView() as Stage
+        v = stage.board
+        stage.measure(MeasureSpec.makeMeasureSpec(1080, MeasureSpec.EXACTLY), 0)
+        stage.layout(0, 0, 1080, stage.measuredHeight)
+        u = 108f
+        val d = RuntimeEnvironment.getApplication().resources.displayMetrics
+        top = 46 * d.density
+        rh = minOf(1.45f * u, d.heightPixels * .085f)
+        var ok = false
+        Engine.start(s) { ok = true }
+        val end = System.nanoTime() + 20_000_000_000
+        while (!ok && System.nanoTime() < end) { Thread.sleep(20); shadowOf(Looper.getMainLooper()).idle() }
+        assertTrue("η μηχανή δεν φόρτωσε", ok)
+        for (w in Engine.learned()) Engine.forget(w)
+        open()
+        if (!v.greek) s.switchLanguage()
+        open()
+    }
+
+    private fun send(a: Int, x: Float, y: Float) {
+        val t = SystemClock.uptimeMillis()
+        MotionEvent.obtain(t, t, a, x, y, 0).also { v.dispatchTouchEvent(it); it.recycle() }
+    }
+
+    private fun pause(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(ms, TimeUnit.MILLISECONDS)
+
+    private fun tap(x: Float, y: Float, hold: Long = 30) {
+        send(MotionEvent.ACTION_DOWN, x, y)
+        pause(hold)
+        send(MotionEvent.ACTION_UP, x, y)
+        // Το πραγματικό πεδίο ειδοποιεί για κάθε αλλαγή.
+        reports += e.selectionEnd
+        if (reports.size > lag) reports.removeAt(0).let { s.onUpdateSelection(0, 0, it, it, -1, -1) }
+        pause(gap)
+    }
+
+    private fun key(kx: Float, row: Int, hold: Long = 30) = tap(kx * u, top + (row + .5f) * rh, hold)
+
+    private fun type(t: String) {
+        for (c in t) if (c == ' ') key(5f, 3) else center(c)!!.let { key(it.first, (it.second / ROW).toInt()) }
+    }
+
+    private fun strip() = v.strip.slots.map { it.chip?.label ?: "" }
+
+    private fun chip(label: String, hold: Long = 30) {
+        pause(450)
+        val i = strip().indexOf(label)
+        assertTrue("$label όχι στην μπάρα: ${strip()}", i >= 0)
+        tap((i + .5f) * 360, 46 * RuntimeEnvironment.getApplication().resources.displayMetrics.density / 2, hold)
+    }
+
+    private fun shot(name: String) {
+        val b = Bitmap.createBitmap(1080, v.height, Bitmap.Config.ARGB_8888)
+        v.draw(Canvas(b))
+        val f = File(System.getProperty("shots")!!, "$name.png")
+        f.parentFile!!.mkdirs()
+        f.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private fun text() = e.text.toString()
+
+    @Test fun missedSpaceIsFixed() {
+        type("καλημεραβτιβκανεισ")
+        assertEquals("καλημέρα τι κάνεις", text())
+        shot("light")
+    }
+
+    @Test fun longMessageFreezesWithoutChangingText() {
+        type("δεν ξερω ακομα θα σου πω το βραδυ οταν γυρισω σπιτι και τα λεμε απο κοντα")
+        assertEquals("δεν ξέρω ακόμα θα σου πω το βράδυ όταν γυρίσω σπίτι και τα λέμε από κοντά", text())
+        repeat(6) { key(9.2f, 2) }
+        assertEquals("δεν ξέρω ακόμα θα σου πω το βράδυ όταν γυρίσω σπίτι και τα λέμε από", text().trim())
+    }
+
+    @Test fun typedWordCanBePickedAndAdded() {
+        s.switchLanguage()
+        type("etv")
+        chip("etv")
+        assertEquals("etv ", text())
+        open()
+        type("etv")
+        chip("etv", 500)
+        assertEquals("etv ", text())
+        assertEquals(listOf("etv"), Engine.learned())
+        open()
+        type("etv is")
+        assertEquals("etv is", text())
+    }
+
+    @Test fun punctuationCapsAndEnter() {
+        open(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE)
+        type("καλα εισαι ")
+        key(7.5f, 3)
+        assertEquals("Καλά είσαι. ", text())
+        type(" ναι  ")
+        assertEquals("Καλά είσαι. Ναι. ", text())
+        key(.5f, 0)
+        assertEquals("Καλά είσαι. Ναι.; ", text())
+    }
+
+    @Test fun backspaceIntoFinishedWord() {
+        open(text = "θα έρθω αύριο")
+        repeat(2) { key(9.2f, 2) }
+        type("ιο")
+        assertEquals("θα έρθω αύριο", text())
+        repeat(20) { key(9.2f, 2) }
+        assertEquals("", text())
+    }
+
+    @Test fun passwordsAreLeftAlone() {
+        open(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        type("teh qick")
+        assertEquals("teh qick", text())
+        assertTrue(v.chips.isEmpty())
+    }
+
+    @Test fun holdForDigitAndCursor() {
+        type("τι")
+        slide(2.5f, 0, 1.1f)
+        assertEquals("τι3", text())
+        type(" ναι ")
+        // Κράτημα στο space και σύρσιμο: δεν μένει κενό στο κείμενο.
+        val y = top + 3.5f * rh
+        send(MotionEvent.ACTION_DOWN, 5 * u, y); pause(400)
+        send(MotionEvent.ACTION_MOVE, 4 * u, y); send(MotionEvent.ACTION_UP, 4 * u, y)
+        assertEquals("τι3 ναι ", text())
+    }
+
+    @Test fun swipeOnSpaceSwitchesLanguage() {
+        type("ναι ")
+        val y = top + 3.5f * rh
+        send(MotionEvent.ACTION_DOWN, 4 * u, y); send(MotionEvent.ACTION_MOVE, 5.5f * u, y); send(MotionEvent.ACTION_UP, 5.5f * u, y)
+        assertTrue(!v.greek)
+        type("thanks")
+        assertEquals("ναι thanks", text())
+    }
+
+    @Test fun movingTheCursorKeepsText() {
+        type("καλημερα")
+        pause(1000)
+        e.setSelection(0)
+        s.onUpdateSelection(8, 8, 0, 0, 0, 8)
+        type("ναι ")
+        assertEquals("ναι καλημέρα", text())
+    }
+
+    @Test fun slowAppDoesNotBreakTyping() {
+        lag = 3
+        gap = 700
+        type("καλημεραβτιβκανεισ")
+        key(9.2f, 2)
+        type("ς ολα καλα")
+        assertEquals("καλημέρα τι κάνεις όλα καλά", text())
+    }
+
+    @Test fun fieldInSameProcess() {
+        sync = true
+        open(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE)
+        type("κ")
+        assertEquals("Κ", text())
+        type("αλημεραβτιβκανεισ ολα καλα ελπιζω να περνατε ομορφα εκει που")
+        assertEquals("Καλημέρα τι κάνεις όλα καλά ελπίζω να περνάτε όμορφα εκεί που", text())
+        repeat(9) { key(9.2f, 2) }
+        key(7.5f, 3)
+        type("ναι")
+        assertEquals("Καλημέρα τι κάνεις όλα καλά ελπίζω να περνάτε όμορφα. Ναι", text())
+    }
+
+    /** Κρατά το πλήκτρο και μετά σέρνει το δάχτυλο τόσα πλήκτρα δεξιά. */
+    private fun slide(kx: Float, row: Int, by: Float, shot: String? = null) {
+        val y = top + (row + .5f) * rh
+        send(MotionEvent.ACTION_DOWN, kx * u, y); pause(450)
+        send(MotionEvent.ACTION_MOVE, (kx + by) * u, y)
+        shot?.let { shot(it) }
+        send(MotionEvent.ACTION_UP, (kx + by) * u, y); pause(gap)
+    }
+
+    /** Σύρσιμο από το ⌫ προς τα αριστερά, με ενδιάμεσες θέσεις. */
+    private fun swipeDelete(vararg at: Float) {
+        val y = top + 2.5f * rh
+        send(MotionEvent.ACTION_DOWN, 9.2f * u, y)
+        for (x in at) { send(MotionEvent.ACTION_MOVE, (9.2f - x) * u, y); s.onUpdateSelection(0, 0, e.selectionStart, e.selectionEnd, -1, -1) }
+    }
+
+    private fun lift() {
+        send(MotionEvent.ACTION_UP, 5 * u, top + 2.5f * rh)
+        s.onUpdateSelection(0, 0, e.selectionStart, e.selectionEnd, -1, -1)
+        pause(gap)
+    }
+
+    @Test fun accentsByHolding() {
+        type("πο")
+        val (x, y) = center('υ')!!
+        key(x, (y / ROW).toInt(), 450)
+        assertEquals("πού", text())
+        type(" μπαιν")
+        slide(center('ι')!!.first, 0, -.0f, "popup")
+        assertTrue(text(), text().endsWith("ί"))
+    }
+
+    @Test fun swipeDeletesWords() {
+        type("καλημερα τι κανεις σημερα")
+        swipeDelete(.5f, 1.1f)
+        assertEquals("κάνεις σήμερα", text().substring(e.selectionStart, e.selectionEnd))
+        lift()
+        assertEquals("καλημέρα τι ", text())
+        type("λες")
+        assertEquals("καλημέρα τι λες", text())
+        // Επιστροφή στο ⌫: δεν σβήνεται τίποτα.
+        swipeDelete(.5f, 1.1f, 0f)
+        lift()
+        assertEquals("καλημέρα τι λες", text())
+        type(" ναι")
+        assertEquals("καλημέρα τι λες ναι", text())
+    }
+
+    @Test fun deletingKeepsTheCorrection() {
+        type("καλημεραβτιβκανεισ")
+        for (n in 1..10) {
+            key(9.2f, 2)
+            assertEquals("καλημέρα τι κάνεις".dropLast(n), text())
+        }
+        Prefs(s).set(Prefs.UNDO, true)
+        open()
+        s.switchLanguage()
+        type("teh ")
+        assertEquals("the ", text())
+        key(9.2f, 2); key(9.2f, 2)
+        assertEquals("the", text())
+    }
+
+    @Test fun spacesAroundPunctuation() {
+        type("ελα ")
+        key(7.5f, 3); key(7.5f, 3); key(7.5f, 3)
+        assertEquals("έλα... ", text())
+        open()
+        type("π"); key(7.5f, 3); type("χ"); key(7.5f, 3)
+        assertEquals("π.χ.", text())
+        open()
+        slide(2.5f, 0, 1.1f); key(7.5f, 3); slide(4.5f, 0, 1.1f)
+        assertEquals("3.5", text())
+        open()
+        type("ελα ")
+        s.symbol(":"); s.symbol(")")
+        assertEquals("έλα :) ", text())
+        open()
+        type("ελα ")
+        s.symbol("."); s.replaceSymbol("(")
+        assertEquals("έλα (", text())
+        Prefs(s).set(Prefs.SPACE, false)
+        open()
+        type("ελα"); key(7.5f, 3)
+        assertEquals("έλα.", text())
+    }
+
+    /** Πόσοι χαρακτήρες βρίσκονται ακόμα υπό διόρθωση. */
+    private fun openText(): String {
+        val a = android.view.inputmethod.BaseInputConnection.getComposingSpanStart(e.text)
+        return if (a < 0) "" else e.text.substring(a, android.view.inputmethod.BaseInputConnection.getComposingSpanEnd(e.text))
+    }
+
+    @Test fun correctionStops() {
+        type("δεν ξερω ακομα θα σου πω το βραδυ ")
+        assertEquals("το βράδυ ", openText())
+        pause(1600)
+        assertEquals("βράδυ ", openText())
+        Prefs(s).set(Prefs.OPEN, 0)
+        open()
+        type("δεν ξερω ακομα ")
+        assertEquals("ακόμα ", openText())
+    }
+
+    @Test fun correctedWordLightsUp() {
+        fun lit() = e.text.getSpans(0, e.length(), android.text.style.BackgroundColorSpan::class.java).map { e.text.substring(e.text.getSpanStart(it), e.text.getSpanEnd(it)) }
+        gap = 40
+        s.switchLanguage()
+        type("i will call you tomorow ")
+        assertEquals(listOf("tomorrow"), lit())
+        pause(500)
+        assertEquals(emptyList<String>(), lit())
+        assertEquals("i will call you tomorrow ", text().lowercase())
+    }
+
+    @Test fun numberRowAndSizes() {
+        Prefs(s).set(Prefs.NUMBERS, true)
+        Prefs(s).set(Prefs.HEIGHT, 4)
+        open()
+        v.measure(MeasureSpec.makeMeasureSpec(1080, MeasureSpec.EXACTLY), 0)
+        v.layout(0, 0, 1080, v.measuredHeight)
+        rh = minOf(1.45f * u, RuntimeEnvironment.getApplication().resources.displayMetrics.heightPixels * .085f) * 1.2f
+        tap(1.5f * u, top + .4f * rh)
+        top += .8f * rh
+        type("καλημερα")
+        shot("numbers")
+        assertEquals("2καλημέρα", text())
+        // Τα emoji ανοίγουν στο ίδιο ύψος, για να μη χοροπηδά η εφαρμογή.
+        val h = v.measuredHeight
+        v.page = KeyboardView.Do.EMOJI
+        v.measure(MeasureSpec.makeMeasureSpec(1080, MeasureSpec.EXACTLY), 0)
+        assertEquals(h, v.measuredHeight)
+    }
+
+    @Test fun addingWorksWithLearningOff() {
+        Prefs(s).set(Prefs.LEARN, false)
+        open()
+        s.switchLanguage()
+        type("etv")
+        chip("etv", 600)
+        assertEquals(listOf("etv"), Engine.learned())
+    }
+
+    @Test fun settingsScreen() {
+        val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val d = a.window.decorView
+        d.measure(MeasureSpec.makeMeasureSpec(1080, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(4600, MeasureSpec.EXACTLY))
+        d.layout(0, 0, 1080, 4600)
+        val b = Bitmap.createBitmap(1080, 4600, Bitmap.Config.ARGB_8888)
+        d.draw(Canvas(b))
+        File(System.getProperty("shots")!!, "settings.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test fun questionMarkByHoldingPeriod() {
+        type("ελα")
+        key(7.75f, 3, 450)
+        assertEquals("έλα? ", text())
+        open()
+        type("ελα")
+        slide(7.75f, 3, .9f, "period")
+        assertEquals("έλα; ", text())
+        // Στην άκρη δεξιά, η πρώτη επιλογή μένει πάνω από το δάχτυλο.
+        open()
+        key(8.5f, 0, 450)
+        assertEquals("ό", text())
+        open()
+        key(1f, 1, 450)
+        assertEquals("ά", text())
+    }
+
+    @Test fun emojiFromEnter() {
+        ime = EditorInfo.IME_ACTION_SEND
+        open(InputType.TYPE_CLASS_TEXT)
+        type("ναι")
+        key(9.2f, 3)
+        assertEquals(1, sends)
+        key(9.2f, 3, 450)
+        assertEquals(KeyboardView.Do.EMOJI, v.page)
+        assertEquals("το κράτημα δεν στέλνει", 1, sends)
+        assertEquals("ναι", text())
+        v.page = KeyboardView.Do.LETTERS
+        Prefs(s).set(Prefs.EMOJI, false)
+        open()
+        type("ελα")
+        key(2.7f, 3)
+        assertEquals("έλα ", text())
+        type("τωρα")
+        key(1.7f, 3)
+        assertEquals("έλα τώρα, ", text())
+        shot("noemoji")
+    }
+
+    @Test fun textEffects() {
+        val stage = v.parent as Stage
+        stage.effects = true
+        stage.measure(MeasureSpec.makeMeasureSpec(1080, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(2000, MeasureSpec.EXACTLY))
+        stage.layout(0, 0, 1080, 2000)
+        assertEquals(2000, v.bottom)
+        val word = "καλημερα"
+        val pen = android.graphics.Paint(1).apply { textSize = 47f }
+        fun x(n: Int) = pen.measureText(word, 0, n)
+        fun info(n: Int) = android.view.inputmethod.CursorAnchorInfo.Builder().setMatrix(android.graphics.Matrix().apply { setTranslate(40f, 200f) })
+            .setSelectionRange(n, n).setComposingText(0, word.take(n))
+            .also { for (i in 0 until n) it.addCharacterBounds(i, x(i), 0f, x(i + 1), 60f, 1) }
+            .setInsertionMarkerLocation(x(n), 0f, 47f, 60f, 1).build()
+        val b = Bitmap.createBitmap(400, 2000, Bitmap.Config.ARGB_8888)
+        val film = Bitmap.createBitmap(1600, 1000, Bitmap.Config.ARGB_8888)
+        fun frame(n: Int) {
+            b.eraseColor(-1)
+            Canvas(b).let { it.drawText(word.take(n), 40f, 247f, pen); stage.draw(it) }
+        }
+        fun blue() = (150 until 350).any { y -> (0 until 400).any { b.getPixel(it, y).let { p -> (p and 255) > (p shr 16 and 255) + 20 } } }
+        // Τρία γράμματα ανά 130 ms και μετά η λέξη φωτίζεται: ένα καρέ κάθε 16 ms.
+        var n = 5
+        stage.cursor(info(n))
+        var seen = 0
+        for (k in 0 until 80) {
+            if (k % 8 == 0 && n < 8) { stage.type(word[n].toString(), n); n++; stage.cursor(info(n)) }
+            if (k == 24) stage.light(0..7)
+            pause(16)
+            frame(n)
+            if (blue()) seen++
+            if (k % 2 == 0 && k < 80) Canvas(film).drawBitmap(b, android.graphics.Rect(0, 190, 400, 290), android.graphics.Rect(k / 2 % 4 * 400, k / 8 * 100, k / 2 % 4 * 400 + 400, k / 8 * 100 + 100), null)
+        }
+        File(System.getProperty("shots")!!, "effects.png").outputStream().use { film.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        assertTrue("$seen", seen > 20)
+        // Στο τέλος δεν μένει τίποτα πάνω από το κείμενο.
+        val left = b.copy(Bitmap.Config.ARGB_8888, false)
+        b.eraseColor(-1)
+        Canvas(b).drawText(word, 40f, 247f, pen)
+        assertTrue((150 until 350).all { y -> (0 until 400).all { b.getPixel(it, y) == left.getPixel(it, y) } })
+    }
+
+    @Test fun sentMessageDoesNotComeBack() {
+        type("ερχομαι τωρα")
+        e.setText("")
+        reports.clear()
+        s.onUpdateSelection(12, 12, 0, 0, -1, -1)
+        type("οκ")
+        assertEquals("οκ", text().lowercase())
+    }
+
+    @Test fun symbolsAndEmoji() {
+        key(.6f, 3)
+        key(1.5f, 0); key(.5f, 0)
+        shot("symbols")
+        key(1.7f, 3)
+        // Η λίστα φορτώνει στο παρασκήνιο.
+        repeat(40) { Thread.sleep(25); pause(5) }
+        shot("emoji")
+        val cell = 120f
+        val first = top + 22 * 2.625f + cell * .45f
+        tap(cell * .5f, first)
+        assertEquals("21😂", text())
+        tap(cell * 2.5f, first)
+        assertEquals("21😂🤣", text())
+        assertEquals(listOf("🤣", "😂"), Prefs(s).emoji.take(2))
+        assertEquals(KeyboardView.Do.EMOJI, v.page)
+        // Σύρσιμο: κυλά και δεν γράφει τίποτα.
+        send(MotionEvent.ACTION_DOWN, 500f, top + 2.5f * rh)
+        for (y in 1..6) { pause(12); send(MotionEvent.ACTION_MOVE, 500f, top + 2.5f * rh - y * 50) }
+        send(MotionEvent.ACTION_UP, 500f, top + 2.5f * rh - 300)
+        shot("emoji2")
+        pause(900)
+        assertEquals("21😂🤣", text())
+        // Κατηγορία: το φαγητό είναι η πέμπτη καρτέλα.
+        tap(4.5f * 108, top / 2)
+        repeat(30) { pause(16); shot("emoji3") }
+        tap(cell * .5f, first)
+        assertEquals("21😂🤣🍇", text())
+        key(5f, 3)
+        key(7.7f, 3); key(7.7f, 3)
+        assertEquals("21😂🤣", text())
+        key(.6f, 3)
+        assertEquals(KeyboardView.Do.LETTERS, v.page)
+    }
+
+    @Test fun stripStaysCalm() {
+        val text = "καλημερα τι κανεις σημερα ολα καλα θα ερθω το βραδυ απο το σπιτι σου να φαμε κατι μαζι αν θελεις"
+        for (g in listOf(110L, 220L, 380L)) {
+            gap = g
+            open()
+            var old = emptyList<String>(); var now = strip(); var a = 0; var b = 0
+            fun grew(x: String, y: String) = y == x || (x.isNotEmpty() && y.lowercase().startsWith(x.lowercase()))
+            for (c in text) {
+                type(c.toString())
+                // Πριν: όλες οι προτάσεις, σε θέσεις που εξαρτώνται από το πλήθος τους.
+                val o = v.chips.map { it.label }
+                a += if (o.size != old.size) o.size else o.indices.count { !grew(old[it], o[it]) }
+                val n = strip()
+                b += n.indices.count { !grew(now[it], n[it]) }
+                old = o; now = n
+            }
+            println("ΜΠΑΡΑ κάθε ${g + 30} ms: πριν ${"%.2f".format(a / text.length.toFloat())}, τώρα ${"%.2f".format(b / text.length.toFloat())} αλλαγές ανά πάτημα")
+            assertTrue(b * 2 < a)
+        }
+    }
+
+    @Test fun staleSuggestionIsNeverWritten() {
+        gap = 5
+        type("καλημ")
+        val shown = strip()[2]
+        type("ερα")
+        // Χωρίς παύση η δεξιά θέση δείχνει ακόμα κάτι παλιό: το πάτημα δεν χαλά το κείμενο.
+        if (v.strip.at(2) == null) { tap(900f, top / 2); assertEquals("καλημέρα", text()) } else assertTrue(shown.isNotEmpty())
+        pause(400)
+        chip(strip()[2])
+        assertTrue(text(), text().endsWith(" ") && text().length > 6)
+    }
+
+    @Test @Config(qualifiers = "w411dp-h891dp-night-420dpi") fun night() {
+        s.switchLanguage()
+        type("see you tomorow")
+        shot("dark")
+        assertEquals("see you tomorrow", text())
+    }
+}

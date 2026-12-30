@@ -1,0 +1,4 @@
+<input-method xmlns:android="http://schemas.android.com/apk/res/android" android:settingsActivity="com.kb.app.MainActivity"
+    android:suppressesSpellChecker="true">
+    <subtype android:imeSubtypeLocale="el" android:imeSubtypeMode="keyboard" android:languageTag="el" />
+</input-method>

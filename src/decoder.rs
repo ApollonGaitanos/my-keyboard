@@ -1,0 +1,787 @@
+//! Beam search πάνω σε όλη τη φράση. Το space είναι ένα πλήκτρο σαν τα άλλα:
+//! κανένα άγγιγμα δεν «κλειδώνει» πριν φανεί τι ακολουθεί.
+
+use crate::layout::*;
+use crate::model::*;
+use crate::user::*;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+#[derive(Clone, Debug)]
+pub struct Params {
+    /// Απλωμα των αγγιγμάτων γύρω από το κέντρο του πλήκτρου.
+    pub sx: f32,
+    pub sy: f32,
+    /// Πόσο συχνά ένα άγγιγμα πέφτει πολύ μακριά από τον στόχο.
+    pub tail: f32,
+    /// Βάρος γλωσσικού μοντέλου και σταθερά ανά λέξη.
+    pub alpha: f32,
+    pub word: f32,
+    pub omit: f32,
+    pub insert: f32,
+    pub swap: f32,
+    pub miss_space: f32,
+    /// Ορθογραφική σύγχυση ι/η/υ, ο/ω.
+    pub ortho: f32,
+    pub oov: f32,
+    /// Προτίμηση σε αυτό που πράγματι πατήθηκε.
+    pub literal: f32,
+    /// Πόσες τελειωμένες λέξεις μένουν ανοιχτές για διόρθωση (0 = όλες). Το εφαρμόζει όποιος καλεί τη μηχανή.
+    pub keep: usize,
+    pub beam: usize,
+    pub width: f32,
+    /// false = κλασικό πληκτρολόγιο: κόβει στο space και διορθώνει κάθε λέξη χωριστά.
+    pub joint: bool,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Params {
+            sx: 0.32,
+            sy: 0.42,
+            tail: 0.05,
+            alpha: 0.75,
+            word: 0.0,
+            omit: -5.0,
+            insert: -5.0,
+            swap: -5.0,
+            miss_space: -5.0,
+            ortho: -4.5,
+            oov: -5.0,
+            literal: 1.5,
+            keep: 0,
+            beam: 250,
+            width: 13.0,
+            joint: true,
+        }
+    }
+}
+
+const NONE: u8 = 255;
+const OTHER: f32 = -1e6;
+const OOV: u32 = u32::MAX;
+const UNIFORM: f32 = -4.1; // 1 / εμβαδόν πληκτρολογίου
+
+#[derive(Clone, Copy)]
+struct Hyp {
+    score: f32,
+    f: f32,
+    node: u32,
+    c2: u32,
+    c1: u32,
+    hist: u32,
+    start: u32,
+    /// Αρχή της λέξης που μόλις έκλεισε.
+    from: u32,
+    pend: u8,
+    a: u8,
+    b: u8,
+    lit: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Hist {
+    prev: u32,
+    word: u32,
+    start: u32,
+    end: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Word {
+    pub text: String,
+    /// Ποια αγγίγματα έδωσαν τη λέξη.
+    pub touches: (usize, usize),
+    pub known: bool,
+}
+
+/// Επιλογή στην μπάρα: 'r' ό,τι πατήθηκε, 'b' η διόρθωση, 'a' εναλλακτική, 'n' επόμενη λέξη.
+#[derive(Clone, Debug)]
+pub struct Chip {
+    pub kind: char,
+    pub label: String,
+    /// Όλη η φράση αν επιλεγεί.
+    pub full: String,
+}
+
+type Key = (u32, u32, u32, u32);
+
+pub struct Decoder<'m> {
+    m: &'m Model,
+    pub p: Params,
+    pub user: Rc<User>,
+    greek: bool,
+    before: (u32, u32),
+    hist: Vec<Hist>,
+    touches: Vec<(f32, f32)>,
+    /// Τονισμένο γράμμα που διάλεξε ρητά ο χρήστης σε αυτό το άγγιγμα.
+    marks: Vec<Option<char>>,
+    beams: Vec<Vec<Hyp>>,
+    ctx: HashMap<(u32, u32), Ctx>,
+}
+
+impl<'m> Decoder<'m> {
+    pub fn new(m: &'m Model, p: Params, greek_layout: bool) -> Self {
+        let mut d = Decoder { m, p, user: Default::default(), greek: greek_layout, before: (BOS, BOS), hist: vec![], touches: vec![], marks: vec![], beams: vec![], ctx: HashMap::new() };
+        d.reset();
+        d
+    }
+
+    pub fn reset(&mut self) {
+        self.touches.clear();
+        self.marks.clear();
+        self.ctx.clear();
+        self.hist = vec![Hist { prev: 0, word: BOS, start: 0, end: 0 }];
+        self.beams = vec![vec![Hyp { score: 0.0, f: 0.0, node: 0, c2: self.before.0, c1: self.before.1, hist: 0, start: 0, from: 0, pend: NONE, a: 26, b: 26, lit: true }]];
+    }
+
+    pub fn set_greek(&mut self, greek: bool) {
+        self.greek = greek;
+    }
+
+    /// Ξεκινά νέα σύνθεση μετά από κείμενο που υπάρχει ήδη στο πεδίο.
+    pub fn begin(&mut self, before: &str) {
+        let mut c = (BOS, BOS);
+        for w in before.split_inclusive(char::is_whitespace) {
+            let t = w.trim_matches(|c: char| !c.is_alphabetic());
+            let unk = if is_latin(t) { UNK_EN } else { UNK_EL };
+            if !t.is_empty() {
+                c = (c.1, self.user.find(self.m, t).unwrap_or(unk));
+            }
+            if w.contains(['.', '!', '?', ';', '\n', '…']) {
+                c = (BOS, BOS);
+            }
+        }
+        self.before = c;
+        self.reset();
+    }
+
+    /// Ξαναδιαβάζει τα ίδια αγγίγματα, π.χ. αφού μάθει μια λέξη.
+    fn replay(&mut self) {
+        let t = std::mem::take(&mut self.touches);
+        let k = std::mem::take(&mut self.marks);
+        self.reset();
+        t.into_iter().zip(k).for_each(|((x, y), k)| self.press(x, y, k));
+    }
+
+    pub fn learn(&mut self, before: &str, text: &str, weight: f32) {
+        let m = self.m;
+        let prev = before.split_whitespace().next_back().filter(|w| w.ends_with(char::is_alphabetic)).and_then(|w| self.user.find(m, w)).unwrap_or(BOS);
+        if Rc::make_mut(&mut self.user).learn(m, prev, text, weight) && !self.touches.is_empty() {
+            self.replay();
+        }
+    }
+
+    pub fn forget(&mut self, w: &str) {
+        Rc::make_mut(&mut self.user).forget(self.m, w);
+        self.replay();
+    }
+
+    fn id_en(&self, w: u32) -> bool {
+        match (w as usize).checked_sub(self.m.words.len()) {
+            Some(i) => is_latin(&self.user.words[i]),
+            None => self.m.is_en(w),
+        }
+    }
+
+    /// Τα γράμματα που πατήθηκαν μετά το τελευταίο space.
+    pub fn raw_word(&self) -> (usize, usize) {
+        let sp = |i: usize| nearest(self.touches[i].0, self.touches[i].1) == SPACE;
+        let mut b = self.touches.len();
+        while b > 0 && sp(b - 1) {
+            b -= 1;
+        }
+        let mut a = b;
+        while a > 0 && !sp(a - 1) {
+            a -= 1;
+        }
+        (a, b)
+    }
+
+    /// Η τελευταία λέξη ακριβώς όπως πατήθηκε.
+    pub fn raw_form(&self) -> String {
+        let (a, b) = self.raw_word();
+        let mut s = self.literal(a, b);
+        if s.ends_with('σ') {
+            s.pop();
+            s.push('ς');
+        }
+        s
+    }
+
+    pub fn len(&self) -> usize {
+        self.touches.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.touches.is_empty()
+    }
+
+    /// Οι γλώσσες δεν ανακατεύονται: κάθε διάταξη γράφει μόνο λέξεις της γλώσσας της.
+    fn lang(&self) -> [f32; 2] {
+        if self.greek { [0.0, OTHER] } else { [OTHER, 0.0] }
+    }
+
+    fn allowed(&self, w: u32) -> bool {
+        self.id_en(w) != self.greek
+    }
+
+    fn ctx(&mut self, c2: u32, c1: u32) -> Ctx {
+        if let Some(c) = self.ctx.get(&(c2, c1)) {
+            return *c;
+        }
+        let n = self.m.words.len() as u32;
+        // Μετά από αλλαγή γλώσσας ξεκινάμε σαν νέα φράση.
+        let known = |w: u32| {
+            if w == BOS || !self.allowed(w) {
+                BOS
+            } else if w < n {
+                w
+            } else if self.id_en(w) {
+                UNK_EN
+            } else {
+                UNK_EL
+            }
+        };
+        let c = self.m.ctx(known(c2), known(c1), self.lang());
+        self.ctx.insert((c2, c1), c);
+        c
+    }
+
+    /// log-πυκνότητα του αγγίγματος για κάθε πλήκτρο (26 = space).
+    fn touch_lp(&self, x: f32, y: f32) -> [f32; 27] {
+        let p = &self.p;
+        let g = |dx: f32, dy: f32| {
+            let r = (dx / p.sx).powi(2) + (dy / p.sy).powi(2);
+            let n = 1.0 / (std::f32::consts::TAU * p.sx * p.sy);
+            // Δεύτερη, πιο πλατιά καμπάνα: τα γρήγορα δάχτυλα έχουν «ουρές».
+            (n * ((1.0 - p.tail) * (-0.5 * r).exp() + p.tail / 5.0 * (-0.1 * r).exp()) + 1e-7).ln()
+        };
+        let mut o = [0.0; 27];
+        for (k, c) in CENTERS.iter().enumerate() {
+            o[k] = g(x - c.0, y - c.1);
+        }
+        let mid = (SPACE_X.0 + SPACE_X.1) / 2.0;
+        let half = (SPACE_X.1 - SPACE_X.0) / 2.0;
+        let dx = ((x - mid).abs() - half + p.sx).max(0.0);
+        let norm = (std::f32::consts::TAU.sqrt() * p.sx / (2.0 * half)).ln();
+        o[26] = g(dx, y - 3.5 * ROW_H) + norm;
+        o
+    }
+
+    pub fn touch(&mut self, x: f32, y: f32) {
+        self.press(x, y, None)
+    }
+
+    /// Το τελευταίο άγγιγμα γίνεται ακριβώς αυτό το γράμμα, με τον τόνο του.
+    pub fn accent(&mut self, c: char) {
+        let c = c.to_lowercase().next().unwrap_or(c);
+        if let (false, Some(k)) = (self.is_empty(), char_key(c)) {
+            self.backspace();
+            let (x, y) = CENTERS[k as usize];
+            self.press(x, y, Some(c));
+        }
+    }
+
+    /// Ο τόνος που έβαλε ο χρήστης πρέπει να υπάρχει στη λέξη, στην ίδια θέση.
+    fn respects(&self, start: u32, end: u32, w: u32) -> bool {
+        let (a, b) = (start as usize, end as usize);
+        self.marks[a..b.min(self.marks.len())].iter().enumerate().filter_map(|(i, m)| Some((i, (*m)?))).all(|(i, m)| {
+            self.name(w).to_lowercase().chars().enumerate().any(|(p, c)| c == m && p.abs_diff(i) <= 1)
+        })
+    }
+
+    fn press(&mut self, x: f32, y: f32, mark: Option<char>) {
+        let m = self.m;
+        let p = self.p.clone();
+        let t = self.touches.len() as u32;
+        self.touches.push((x, y));
+        self.marks.push(mark);
+        let mut lp = self.touch_lp(x, y);
+        let near = nearest(x, y);
+        if mark.is_some() {
+            lp = [f32::MIN; 27];
+            lp[near as usize] = 0.0;
+        }
+        if !p.joint {
+            if near == SPACE {
+                lp = [f32::MIN; 27];
+                lp[26] = 0.0;
+            } else {
+                lp[26] = f32::MIN;
+            }
+        }
+        // Η ορθογραφική σύγχυση μπαίνει σαν μικρή πιθανότητα στα ομόηχα πλήκτρα.
+        let mut lk = lp;
+        for set in [&b"ihy"[..], &b"ov"[..]] {
+            for &a in set {
+                for &b in set {
+                    if a != b && self.greek {
+                        let (a, b) = ((a - b'a') as usize, (b - b'a') as usize);
+                        lk[a] = lk[a].max(lp[b] + p.ortho);
+                    }
+                }
+            }
+        }
+        let top = lk[..26].iter().cloned().fold(f32::MIN, f32::max);
+        let ok = |k: u8| lk[k as usize] > top - 11.0 && lk[k as usize] > -1e30;
+        let prev = std::mem::take(self.beams.last_mut().unwrap());
+        let mut out = Next { map: HashMap::with_capacity_and_hasher(2048, Default::default()), v: Vec::with_capacity(2048), best: f32::MIN, width: p.width };
+        let user = self.user.clone();
+        let look = Look { m, u: &user };
+        let kids = |n: u32| look.kids(n);
+
+        for h in &prev {
+            let lang = self.lang();
+            let heur = |n: u32| p.alpha * m.best(look.node(n), &lang);
+            if h.pend != NONE {
+                if ok(h.pend) {
+                    let s = h.score + lk[h.pend as usize];
+                    out.push(Hyp { score: s, f: s + heur(h.node), pend: NONE, ..*h });
+                }
+                continue;
+            }
+            if h.node == OOV {
+                if near != SPACE {
+                    let l = !self.greek as usize;
+                    let s = h.score + lp[near as usize] + p.alpha * m.char_lp(l, h.a, h.b, near);
+                    out.push(Hyp { score: s, f: s, a: h.b, b: near, ..*h });
+                }
+                if lp[26] > -30.0 {
+                    let w = self.finish_oov(h);
+                    let s = w.score + lp[26];
+                    out.push(Hyp { score: s, f: s + w.f, start: t + 1, ..w });
+                }
+                continue;
+            }
+            // Κανονικά γράμματα, αντιμεταθέσεις, γράμματα που λείπουν.
+            for c in kids(h.node) {
+                let k = look.node(c).key;
+                if ok(k) {
+                    let s = h.score + lk[k as usize];
+                    out.push(Hyp { score: s, f: s + heur(c), node: c, lit: h.lit && k == near, ..*h });
+                }
+                let e = h.score + p.omit.max(p.swap) + top;
+                if e + heur(c) < out.best - p.width {
+                    continue;
+                }
+                for g in kids(c) {
+                    let k2 = look.node(g).key;
+                    if !ok(k2) {
+                        continue;
+                    }
+                    let hu = heur(g);
+                    let mut o = p.omit;
+                    if k2 == k {
+                        o += 1.0;
+                    }
+                    let s = h.score + o + lk[k2 as usize];
+                    out.push(Hyp { score: s, f: s + hu, node: g, lit: false, ..*h });
+                    if k2 != k {
+                        let s = h.score + p.swap + lk[k2 as usize];
+                        out.push(Hyp { score: s, f: s + hu, node: g, pend: k, lit: false, ..*h });
+                    }
+                }
+            }
+            // Άγγιγμα που περισσεύει.
+            if p.joint || near != SPACE {
+                let s = h.score + p.insert + UNIFORM;
+                out.push(Hyp { score: s, f: s + heur(h.node), lit: false, ..*h });
+            }
+            if h.node == 0 {
+                if h.start == t && near != SPACE {
+                    let l = !self.greek as usize;
+                    let s = h.score + p.oov + lp[near as usize] + p.alpha * m.char_lp(l, 26, 26, near);
+                    out.push(Hyp { score: s, f: s, node: OOV, a: 26, b: near, ..*h });
+                }
+                continue;
+            }
+            // Τέλος λέξης: με space, ή με space που ξεχάστηκε.
+            let space = lp[26] > -30.0;
+            let ends = [(h.node, 0.0)].into_iter().chain(kids(h.node).map(|c| (c, p.omit)));
+            for (n, cost) in ends {
+                let nd = look.node(n);
+                if nd.nwords == 0 || h.score + cost + heur(n) + if space { lp[26] } else { p.miss_space + top } + 6.0 < out.best - p.width {
+                    continue;
+                }
+                for wi in nd.words..nd.words + nd.nwords as u32 {
+                    if !self.allowed(look.word(wi)) || !self.respects(h.start, t, look.word(wi)) {
+                        continue;
+                    }
+                    let w = self.finish_word(h, look.word(wi), cost);
+                    if space {
+                        let s = w.score + lp[26];
+                        out.push(Hyp { score: s, f: s + w.f, start: t + 1, ..w });
+                    }
+                    if p.joint && cost == 0.0 {
+                        let lang = self.lang();
+                        for c in kids(0) {
+                            let k = look.node(c).key;
+                            if ok(k) {
+                                let s = w.score + p.miss_space + lk[k as usize];
+                                out.push(Hyp { score: s, f: s + p.alpha * m.best(look.node(c), &lang), node: c, start: t, lit: k == near, ..w });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        *self.beams.last_mut().unwrap() = prev;
+        let mut v = out.v;
+        let lim = out.best - p.width;
+        v.retain(|h| h.f >= lim);
+        if v.len() > p.beam {
+            v.select_nth_unstable_by(p.beam, |a, b| b.f.total_cmp(&a.f));
+            v.truncate(p.beam);
+        }
+        if !p.joint && near == SPACE {
+            v.sort_by(|a, b| b.score.total_cmp(&a.score));
+            v.truncate(1);
+        }
+        // Η ιστορία γράφεται μόνο για όσες υποθέσεις επέζησαν.
+        for h in &mut v {
+            if h.hist & NEW != 0 {
+                self.hist.push(out_hist(h, t));
+                h.hist = self.hist.len() as u32 - 1;
+            }
+        }
+        self.beams.push(v);
+    }
+
+    fn lm(&self, c: &Ctx, c1: u32, w: u32) -> f32 {
+        let lp = match (w as usize).checked_sub(self.m.words.len()) {
+            Some(i) => self.user.uni_lp(i) + c.lang[self.id_en(w) as usize],
+            None => self.m.logp(c, w),
+        };
+        self.user.mix(lp, c1, w)
+    }
+
+    /// Κλείνει μια λέξη. Στο `f` επιστρέφει την ευρετική της επόμενης.
+    fn finish_word(&mut self, h: &Hyp, w: u32, cost: f32) -> Hyp {
+        let c = self.ctx(h.c2, h.c1);
+        let lit = if h.lit && cost == 0.0 { self.p.literal } else { 0.0 };
+        let s = h.score + cost + self.p.alpha * self.lm(&c, h.c1, w) + self.p.word + lit;
+        let lang = self.lang();
+        // Με το NEW, το `hist` δείχνει ακόμα στην προηγούμενη λέξη· η εγγραφή γίνεται αν επιζήσει.
+        Hyp { score: s, f: self.p.alpha * self.m.best(&self.m.nodes[0], &lang), node: 0, c2: h.c1, c1: w, hist: h.hist | NEW, start: h.start, from: h.start, pend: NONE, a: 26, b: 26, lit: true }
+    }
+
+    fn finish_oov(&self, h: &Hyp) -> Hyp {
+        let l = !self.greek as usize;
+        let mut h2 = *h;
+        h2.score += self.p.alpha * self.m.char_lp(l, h.a, h.b, 26) + self.p.literal;
+        let w = if self.greek { UNK_EL } else { UNK_EN };
+        let c = Hyp { c2: h.c1, c1: w, node: 0, hist: h.hist | NEW, from: h.start, a: 26, b: 26, lit: true, ..h2 };
+        let lang = self.lang();
+        Hyp { f: self.p.alpha * self.m.best(&self.m.nodes[0], &lang), ..c }
+    }
+
+    pub fn backspace(&mut self) {
+        if self.touches.pop().is_some() {
+            self.marks.pop();
+            self.beams.pop();
+            self.ctx.clear();
+        }
+    }
+
+    /// Οι καλύτερες ερμηνείες όσων έχουν πατηθεί ως τώρα.
+    pub fn best(&mut self, n: usize) -> Vec<Vec<Word>> {
+        let user = self.user.clone();
+        let look = Look { m: self.m, u: &user };
+        let t = self.touches.len() as u32;
+        let omit = self.p.omit;
+        let beam = self.beams.last().unwrap().clone();
+        let mut ends: Vec<(f32, u32, Option<Hist>)> = vec![];
+        for h in &beam {
+            if h.pend != NONE {
+                continue;
+            }
+            if h.node == 0 {
+                ends.push((h.score, h.hist, None));
+            } else if h.node == OOV {
+                let w = self.finish_oov(h);
+                ends.push((w.score, h.hist, Some(Hist { prev: h.hist, word: w.c1, start: h.start, end: t })));
+            } else {
+                let kids = look.kids(h.node).map(|c| (c, omit));
+                for (n, cost) in [(h.node, 0.0)].into_iter().chain(kids) {
+                    let nd = look.node(n);
+                    for wi in nd.words..nd.words + nd.nwords as u32 {
+                        let id = look.word(wi);
+                        if !self.allowed(id) || !self.respects(h.start, t, id) {
+                            continue;
+                        }
+                        let w = self.finish_word(h, id, cost);
+                        ends.push((w.score, h.hist, Some(Hist { prev: h.hist, word: id, start: h.start, end: t })));
+                    }
+                }
+            }
+        }
+        ends.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut out: Vec<Vec<Word>> = vec![];
+        for (_, hist, last) in ends {
+            let mut ws: Vec<Word> = last.iter().map(|h| self.word(h)).collect();
+            let mut i = hist;
+            while i != 0 {
+                let h = self.hist[i as usize];
+                ws.push(self.word(&h));
+                i = h.prev;
+            }
+            ws.reverse();
+            self.cover(&mut ws);
+            if !out.iter().any(|o| o.iter().map(|w| &w.text).eq(ws.iter().map(|w| &w.text))) {
+                out.push(ws);
+                if out.len() == n {
+                    break;
+                }
+            }
+        }
+        if out.is_empty() {
+            out.push(vec![Word { text: self.literal(0, t as usize), touches: (0, t as usize), known: false }]);
+        }
+        out
+    }
+
+    /// Κλείνει οριστικά τις πρώτες `n` λέξεις, για να μη μεγαλώνει άπειρα η σύνθεση.
+    pub fn freeze(&mut self, n: usize) {
+        let ws = self.best(1).remove(0);
+        if n == 0 || n >= ws.len() {
+            return;
+        }
+        let id = |i: usize| self.user.find(self.m, &ws[i].text).unwrap_or(if is_latin(&ws[i].text) { UNK_EN } else { UNK_EL });
+        let c1 = id(n - 1);
+        let c2 = if n > 1 { id(n - 2) } else { self.before.1 };
+        self.before = (c2, c1);
+        self.touches.drain(..ws[n].touches.0);
+        self.marks.drain(..ws[n].touches.0);
+        self.replay();
+    }
+
+    /// Οι πιο πιθανές επόμενες λέξεις.
+    pub fn predict(&mut self, c2: u32, c1: u32, n: usize) -> Vec<String> {
+        let c = self.ctx(c2, c1);
+        let mut ids = self.m.followers(&c);
+        ids.extend(self.user.followers(c1));
+        ids.sort_unstable();
+        ids.dedup();
+        let mut v: Vec<(f32, u32)> = ids.into_iter().filter(|&w| self.allowed(w)).map(|w| (self.lm(&c, c1, w), w)).collect();
+        v.sort_by(|a, b| b.0.total_cmp(&a.0));
+        v.into_iter().take(n).map(|x| self.name(x.1)).collect()
+    }
+
+    /// Η μπάρα πάνω από τα πλήκτρα. Ό,τι πατήθηκε είναι πάντα εκεί, αν διαφέρει από τη διόρθωση.
+    pub fn bar(&mut self) -> Vec<Chip> {
+        let chip = |kind, label: &str, head: &str| Chip { kind, label: label.into(), full: format!("{head} {label}").trim().into() };
+        if self.touches.is_empty() {
+            let (c2, c1) = self.before;
+            return self.predict(c2, c1, 3).iter().map(|w| chip('n', w, "")).collect();
+        }
+        let all = self.shown(4);
+        let join = |w: &[Word]| w.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+        let best = &all[0];
+        let (a, b) = self.raw_word();
+        let cut = best.iter().position(|w| w.touches.1 > a).unwrap_or(best.len());
+        let head = join(&best[..cut]);
+        let last = join(&best[cut..]);
+        let keys = |s: &str| crate::layout::word_keys(&s.to_lowercase().replace('ς', "σ"));
+        let raw = self.raw_form();
+        let mut out = vec![];
+        let spaced = b < self.touches.len();
+        // Μετά το space δείχνουμε το ωμό κείμενο μόνο αν άλλαξαν γράμματα, όχι απλώς τόνοι.
+        if !raw.is_empty() && raw != last.to_lowercase() && (!spaced || keys(&raw) != keys(&last)) {
+            out.push(chip('r', &raw, &head));
+        }
+        if spaced {
+            let id = |i: usize| best.len().checked_sub(i).map(|i| self.user.find(self.m, &best[i].text).unwrap_or(UNK_EL));
+            let c1 = id(1).unwrap_or(self.before.1);
+            let c2 = id(2).unwrap_or(self.before.1);
+            let full = join(best);
+            for w in self.predict(c2, c1, 3) {
+                out.push(chip('n', &w, &full));
+            }
+        } else {
+            out.push(chip('b', &last, &head));
+            // Ίδια γράμματα, άλλος τόνος: που/πού, άλλα/αλλά.
+            for w in self.siblings(&last) {
+                out.push(chip('a', &w, &head));
+            }
+            for ws in &all[1..] {
+                let i = ws.iter().zip(best).take_while(|(a, b)| a.text == b.text).count().min(ws.len() - 1);
+                let label = join(&ws[i..]);
+                if !out.iter().any(|c: &Chip| c.label == label) {
+                    out.push(chip('a', &label, &join(&ws[..i])));
+                }
+            }
+        }
+        out.truncate(4);
+        out
+    }
+
+    /// Ό,τι έγραψε ο χρήστης ανάμεσα σε κενά δεν εξαφανίζεται ποτέ ολόκληρο, ακόμα κι αν μοιάζει με τυχαίο άγγιγμα.
+    fn cover(&self, ws: &mut Vec<Word>) {
+        let mut a = 0;
+        for b in 0..=self.touches.len() {
+            if b < self.touches.len() && nearest(self.touches[b].0, self.touches[b].1) != SPACE {
+                continue;
+            }
+            if a < b && !ws.iter().any(|w| w.touches.0 < b && w.touches.1 > a) {
+                let i = ws.iter().take_while(|w| w.touches.0 < a).count();
+                ws.insert(i, Word { text: self.literal(a, b), touches: (a, b), known: false });
+            }
+            a = b + 1;
+        }
+    }
+
+    fn siblings(&self, w: &str) -> Vec<String> {
+        let w = w.to_lowercase();
+        let look = Look { m: self.m, u: &self.user };
+        let mut n = 0;
+        for k in crate::layout::word_keys(&w) {
+            match look.kids(n).find(|&c| look.node(c).key == k) {
+                Some(c) => n = c,
+                None => return vec![],
+            }
+        }
+        let nd = look.node(n);
+        if n == 0 || w.contains(' ') {
+            return vec![];
+        }
+        let mut v: Vec<u32> = (nd.words..nd.words + nd.nwords as u32).map(|i| look.word(i)).filter(|&i| self.allowed(i) && self.name(i).to_lowercase() != w).collect();
+        v.retain(|&i| self.respects(self.raw_word().0 as u32, self.touches.len() as u32, i));
+        v.into_iter().take(2).map(|i| self.name(i)).collect()
+    }
+
+    /// Ό,τι φαίνεται στο πεδίο. Το πρώτο γράμμα μιας λέξης μένει όπως πατήθηκε, μέχρι να έρθει κι άλλο.
+    fn shown(&mut self, n: usize) -> Vec<Vec<Word>> {
+        let mut all = self.best(n);
+        let (a, b) = self.raw_word();
+        if b - a == 1 && b == self.touches.len() {
+            let raw = self.literal(a, b);
+            if let Some(w) = all[0].last_mut() {
+                if w.touches == (a, b) && crate::layout::word_keys(&w.text.to_lowercase()) != crate::layout::word_keys(&raw) {
+                    w.text = raw;
+                }
+            }
+        }
+        all
+    }
+
+    /// Όλη η κατάσταση για την οθόνη, μία εγγραφή ανά γραμμή, πεδία με tab.
+    pub fn state(&mut self) -> String {
+        let mut s = String::new();
+        if !self.touches.is_empty() {
+            for w in &self.shown(1)[0] {
+                s += &format!("w\t{}\t{}\t{}\n", w.text, w.touches.0, w.touches.1);
+            }
+        }
+        for c in self.bar() {
+            s += &format!("c\t{}\t{}\t{}\n", c.kind, c.label, c.full);
+        }
+        s
+    }
+
+    fn name(&self, w: u32) -> String {
+        match (w as usize).checked_sub(self.m.words.len()) {
+            Some(i) => self.user.words[i].clone(),
+            None => self.m.words[w as usize].clone(),
+        }
+    }
+
+    pub fn text(&mut self) -> String {
+        self.best(1)[0].iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
+    }
+
+    /// Ό,τι θα έγραφε ένα πληκτρολόγιο χωρίς διόρθωση.
+    pub fn literal(&self, a: usize, b: usize) -> String {
+        (a..b).map(|i| self.marks[i].unwrap_or_else(|| key_char(nearest(self.touches[i].0, self.touches[i].1), self.greek))).collect()
+    }
+
+    fn word(&self, h: &Hist) -> Word {
+        let known = h.word >= FIRST_WORD;
+        let (a, b) = (h.start as usize, h.end as usize);
+        let text = if known {
+            self.name(h.word)
+        } else {
+            let mut s = self.literal(a, b).trim().to_string();
+            if s.ends_with('σ') {
+                s.pop();
+                s.push('ς');
+            }
+            if self.greek && self.marks[a..b].iter().all(|m| m.is_none()) { self.m.guess_accent(&s) } else { s }
+        };
+        Word { text, touches: (a, b), known }
+    }
+}
+
+/// Ενιαία όψη γενικού και προσωπικού λεξικού.
+struct Look<'a> {
+    m: &'a Model,
+    u: &'a User,
+}
+
+impl Look<'_> {
+    fn node(&self, n: u32) -> &Node {
+        self.m.nodes.get(n as usize).unwrap_or_else(|| &self.u.nodes[n as usize - self.m.nodes.len()])
+    }
+
+    fn kids(&self, n: u32) -> impl Iterator<Item = u32> {
+        let r = |n: &Node| n.first..n.first + n.n as u32;
+        let own = if n == 0 { self.u.nodes.first().map_or(0..0, r) } else { 0..0 };
+        r(self.node(n)).chain(own)
+    }
+
+    fn word(&self, i: u32) -> u32 {
+        *self.m.node_words.get(i as usize).unwrap_or_else(|| &self.u.node_words[i as usize - self.m.node_words.len()])
+    }
+}
+
+const NEW: u32 = 1 << 31;
+
+fn out_hist(h: &Hyp, t: u32) -> Hist {
+    Hist { prev: h.hist & !NEW, word: h.c1, start: h.from, end: t }
+}
+
+#[derive(Default)]
+struct Fx(u64);
+impl std::hash::Hasher for Fx {
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 29)
+    }
+    fn write(&mut self, b: &[u8]) {
+        for &c in b {
+            self.write_u32(c as u32)
+        }
+    }
+    fn write_u32(&mut self, x: u32) {
+        self.0 = (self.0.rotate_left(5) ^ x as u64).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
+struct Next {
+    map: HashMap<Key, u32, std::hash::BuildHasherDefault<Fx>>,
+    v: Vec<Hyp>,
+    best: f32,
+    width: f32,
+}
+
+impl Next {
+    fn push(&mut self, h: Hyp) {
+        if h.f < self.best - self.width {
+            return;
+        }
+        self.best = self.best.max(h.f);
+        let x = h.pend as u32 | (h.a as u32) << 8 | (h.b as u32) << 16;
+        let n = if h.node == OOV { OOV - 1 - h.start } else { h.node };
+        match self.map.entry((n, h.c1, h.c2, x)) {
+            std::collections::hash_map::Entry::Occupied(e) => {
+                let o = &mut self.v[*e.get() as usize];
+                if h.score > o.score {
+                    *o = h;
+                }
+            }
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(self.v.len() as u32);
+                self.v.push(h);
+            }
+        }
+    }
+}

@@ -1,0 +1,550 @@
+package com.kb.app
+
+import android.animation.ValueAnimator
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.text.TextPaint
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.View
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/** Ύψος σειράς στις μονάδες της μηχανής (πλάτος πλήκτρου = 1). */
+const val ROW = 1.45f
+
+class Chip(val kind: Char, val label: String, val full: String)
+
+/**
+ * Όλο το πληκτρολόγιο σε ένα View με Canvas: καμία διάταξη, καμία δέσμευση μνήμης ανά πάτημα.
+ * Το γράμμα στέλνεται τη στιγμή που ακουμπά το δάχτυλο, όχι όταν σηκώνεται.
+ */
+@SuppressLint("ViewConstructor")
+class KeyboardView(ctx: Context, private val out: Listener) : View(ctx) {
+    interface Listener {
+        fun letter(x: Float, y: Float)
+        fun undoLetter()
+        fun spaceUp()
+        fun symbol(s: String)
+        fun accent(s: String)
+        fun replaceSymbol(s: String)
+        fun selectWords(n: Int)
+        fun eraseSelected()
+        fun backspace()
+        fun enter()
+        fun shift()
+        fun switchLanguage()
+        fun moveCursor(steps: Int)
+        fun pick(c: Chip, add: Boolean)
+    }
+
+    enum class Do { LETTER, SPACE, TEXT, DEL, SHIFT, ENTER, SYMBOLS, MORE, LETTERS, EMOJI }
+
+    class Key(val x: Float, val row: Int, val w: Float, val label: String, val act: Do, val hint: String = "")
+
+    private val timer = Handler(Looper.getMainLooper())
+
+    var greek = true
+        set(v) {
+            if (field != v) swapAt = SystemClock.uptimeMillis()
+            field = v
+            build()
+        }
+    /** 0 = μικρά, 1 = ένα κεφαλαίο, 2 = κλειδωμένα. */
+    var shift = 0
+        set(v) { if (field != v) { field = v; invalidate() } }
+    var page = Do.LETTERS
+        set(v) {
+            if (v == Do.EMOJI && field != v) panel.open()
+            field = v
+            build()
+        }
+    var chips: List<Chip> = emptyList()
+        set(v) {
+            field = v
+            note = null
+            strip.update(v, SystemClock.uptimeMillis())
+            timer.removeCallbacks(settle)
+            if (strip.wait > 0) timer.postDelayed(settle, strip.wait)
+            invalidate()
+        }
+    val strip = Strip()
+    private val settle = Runnable { strip.settle(SystemClock.uptimeMillis()); invalidate() }
+    private var swapAt = 0L
+    var note: String? = null
+    var enterLabel = "↵"
+
+    private val dp = resources.displayMetrics.density
+    private val chipBar = 46 * dp
+    /** Πού αρχίζουν τα γράμματα: μπάρα και, αν υπάρχει, σειρά αριθμών. */
+    private val bar get() = chipBar + if (numbers && (page == Do.LETTERS || page == Do.EMOJI)) rh * .8f else 0f
+    private var u = 0f
+    private var rh = 0f
+    private var keys = emptyList<Key>()
+
+    private var cBack = 0
+    private var cKey = 0
+    private var cFn = 0
+    private var cInk = 0
+    private var cDim = 0
+    private val cHit = 0xFF2F80D8.toInt()
+
+    private var haptic = 2
+    private var hold = 300L
+    private var tall = 1f
+    private var numbers = false
+    private var hints = true
+    private var bubbles = true
+    private var animate = true
+    private var emojiKey = true
+    var night = false
+        private set
+    val backColor get() = cBack
+
+    fun apply(p: Prefs) {
+        val system = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        night = when (p.get(Prefs.THEME)) { 1 -> false; 2 -> true; else -> system }
+        cBack = if (night) 0xFF17191C.toInt() else 0xFFE4E7EB.toInt()
+        cKey = if (night) 0xFF33373D.toInt() else 0xFFFFFFFF.toInt()
+        cFn = if (night) 0xFF24272C.toInt() else 0xFFC9CED6.toInt()
+        cInk = if (night) 0xFFF2F4F6.toInt() else 0xFF15181C.toInt()
+        cDim = if (night) 0xFF9BA3AD.toInt() else 0xFF5D6670.toInt()
+        haptic = p.get(Prefs.HAPTIC)
+        hold = listOf(220L, 300L, 420L)[p.get(Prefs.HOLD)]
+        tall = listOf(.8f, .9f, 1f, 1.1f, 1.2f)[p.get(Prefs.HEIGHT)]
+        numbers = p.get(Prefs.NUMBERS)
+        hints = p.get(Prefs.HINTS)
+        bubbles = p.get(Prefs.BUBBLE)
+        emojiKey = p.get(Prefs.EMOJI)
+        animate = p.get(Prefs.ANIMATE) && ValueAnimator.areAnimatorsEnabled()
+        build()
+        requestLayout()
+    }
+
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val pen = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val bold = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    private val r = RectF()
+
+    private class Finger(val id: Int, val key: Key?, val chip: Int, val x0: Float, val y0: Float) {
+        var x = x0
+        val at = SystemClock.uptimeMillis()
+        /** Επιλογές που άνοιξαν με κράτημα. */
+        var options = emptyList<String>()
+        var pick = 0
+        /** Πόσες επιλογές βρίσκονται αριστερά από αυτήν που στέκεται πάνω από το πλήκτρο. */
+        var home = 0
+        var words = -1
+        var held = false
+        var moved = false
+        var timer: Runnable? = null
+    }
+
+    private val panel = EmojiPanel(this, Prefs(ctx)) { tick(); out.symbol(it) }
+
+    private val fingers = ArrayList<Finger>()
+    private val released = HashMap<Key, Long>()
+
+    init { apply(Prefs(ctx)) }
+
+    private fun row(s: String, x0: Float, row: Int, act: Do, hints: String = "") =
+        s.mapIndexed { i, c -> Key(x0 + i, row, 1f, c.toString(), act, hints.getOrNull(i)?.toString() ?: "") }
+
+    private fun build() {
+        val bottom = { left: String, go: Do ->
+            // Χωρίς πλήκτρο emoji ο χώρος πάει στο κόμμα και στο space.
+            val comma = if (emojiKey) 2.15f else 1.3f
+            val space = if (emojiKey) 3f else 2.35f
+            listOfNotNull(
+                Key(0f, 3, 1.3f, left, go), if (emojiKey) Key(1.3f, 3, .85f, SMILE, Do.EMOJI) else null, Key(comma, 3, space - comma, ",", Do.TEXT, "!"),
+                Key(space, 3, 7 - space, "", Do.SPACE), Key(7f, 3, 1.5f, ".", Do.TEXT, "?"), Key(8.5f, 3, 1.5f, enterLabel, Do.ENTER, SMILE),
+            )
+        }
+        val del = Key(8.5f, 2, 1.5f, "⌫", Do.DEL)
+        keys = when (page) {
+            Do.SYMBOLS -> row("1234567890", 0f, 0, Do.TEXT) + row("@#€&_-+()/", 0f, 1, Do.TEXT) +
+                Key(0f, 2, 1.5f, "=\\<", Do.MORE) + row("*\"':;!?", 1.5f, 2, Do.TEXT) + del + bottom("αβγ", Do.LETTERS)
+            Do.MORE -> row("~`|•√π÷×§∆", 0f, 0, Do.TEXT) + row("£$¥^°={}\\%", 0f, 1, Do.TEXT) +
+                Key(0f, 2, 1.5f, "123", Do.SYMBOLS) + row("«»<>[]…", 1.5f, 2, Do.TEXT) + del + bottom("αβγ", Do.LETTERS)
+            Do.EMOJI -> listOf(
+                Key(0f, 3, 1.5f, if (greek) "αβγ" else "abc", Do.LETTERS), Key(1.5f, 3, 5.5f, "", Do.SPACE),
+                Key(7f, 3, 1.5f, "⌫", Do.DEL), Key(8.5f, 3, 1.5f, enterLabel, Do.ENTER),
+            )
+            else -> (if (greek) listOf(";ςερτυθιοπ", "ασδφγηξκλ", "ζχψωβνμ") else listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")).let {
+                row(it[0], 0f, 0, Do.LETTER, "1234567890") + row(it[1], .5f, 1, Do.LETTER, "@#&*-+()/") + row(it[2], 1.5f, 2, Do.LETTER, "_\"':!?€") +
+                    Key(0f, 2, 1.5f, "⇧", Do.SHIFT) + del + bottom("123", Do.SYMBOLS) +
+                    if (numbers) row("1234567890", 0f, -1, Do.TEXT) else emptyList()
+            }
+        }
+        requestLayout()
+        invalidate()
+    }
+
+    override fun onMeasure(w: Int, h: Int) {
+        val width = MeasureSpec.getSize(w)
+        u = width / 10f
+        rh = min(ROW * u, resources.displayMetrics.heightPixels * .085f) * tall
+        setMeasuredDimension(width, (bar + 4 * rh + 4 * dp).toInt())
+    }
+
+    private fun shown(k: Key) =
+        if (k.act == Do.LETTER && shift > 0 && k.label != "ς") k.label.uppercase() else k.label
+
+    /** Από 0 σε 1 μέσα σε [ms], με γρήγορη αρχή και απαλό τέλος. Όσο τρέχει, ζητά κι άλλο καρέ. */
+    private fun ease(from: Long, ms: Float): Float {
+        if (!animate) return 1f
+        // Η ώρα του καρέ, όχι του σχεδίου: οι κινήσεις προχωρούν σε ίσα βήματα.
+        val t = ((if (drawingTime > 0) drawingTime else SystemClock.uptimeMillis()) - from) / ms
+        if (t >= 1f) return 1f
+        moving = true
+        val u = 1 - t.coerceAtLeast(0f)
+        return 1 - u * u * u
+    }
+
+    private var moving = false
+
+    private fun blend(a: Int, b: Int, t: Float): Int {
+        fun ch(s: Int) = ((a shr s and 255) + ((b shr s and 255) - (a shr s and 255)) * t).toInt() shl s
+        return 0xFF shl 24 or ch(16) or ch(8) or ch(0)
+    }
+
+    private fun alpha(c: Int, t: Float) = (c and 0xFFFFFF) or ((c ushr 24) * t).toInt().shl(24)
+
+    override fun onDraw(c: Canvas) {
+        moving = false
+        c.drawColor(cBack)
+        if (page == Do.EMOJI) {
+            panel.layout(width, chipBar, bar + 3 * rh)
+            if (panel.draw(c, cInk, cDim, cHit, cFn)) moving = true
+        } else drawBar(c)
+        val swap = ease(swapAt, 180f)
+        for (k in keys) {
+            r.set(k.x * u + 2.5f * dp, (if (k.row < 0) chipBar else bar + k.row * rh) + 3.5f * dp, (k.x + k.w) * u - 2.5f * dp, bar + (k.row + 1) * rh - 3.5f * dp)
+            // Το χρώμα έρχεται αμέσως και φεύγει απαλά.
+            val on = if (fingers.any { it.key === k }) 1f else released[k]?.let { 1 - ease(it, 220f) } ?: 0f
+            val fn = k.act != Do.LETTER && k.act != Do.SPACE && !(k.act == Do.TEXT && k.row in 0..2)
+            val lock = k.act == Do.SHIFT && shift == 2
+            val base = if (fn) cFn else cKey
+            fill.color = if (lock) cHit else blend(base, cHit, on * if (k.act == Do.LETTER) .55f else 1f)
+            c.drawRoundRect(r, 6 * dp, 6 * dp, fill)
+            pen.typeface = Typeface.DEFAULT
+            pen.textSize = (if (k.act == Do.SPACE) 13f else if (fn && k.label.length > 1) 15f else 23f) * dp
+            val ink = if (k.act == Do.SPACE) cDim else cInk
+            pen.color = if (lock) -1 else blend(ink, -1, on)
+            val label = if (k.act == Do.SPACE) (if (greek) "‹ Ελληνικά ›" else "‹ English ›") else if (k.act == Do.SHIFT && shift > 0) "⬆" else shown(k)
+            var dx = 0f
+            if (swap < 1f && (k.act == Do.LETTER || k.act == Do.SPACE)) {
+                pen.color = alpha(pen.color, swap)
+                dx = (1 - swap) * 14 * dp * if (greek) -1 else 1
+            }
+            if (k.act == Do.SHIFT && page == Do.LETTERS) arrow(c, UP, shift > 0)
+            else if (k.act == Do.ENTER && k.label == "↵") arrow(c, BACK, false)
+            else c.drawText(label, r.centerX() + dx, r.centerY() - (pen.ascent() + pen.descent()) / 2, pen)
+            if (hints && k.hint.isNotEmpty()) {
+                pen.textSize = 10 * dp
+                pen.color = alpha(cDim, 1 - on)
+                c.drawText(options(k).take(2).joinToString(" "), r.right - (if (options(k).size > 1) 10 else 7) * dp, r.top + 12 * dp, pen)
+            }
+        }
+        if (bubbles) for (k in keys) if (k.act == Do.LETTER) {
+            val f = fingers.find { it.key === k }
+            if (f != null && f.options.isNotEmpty()) continue
+            val out = released[k]?.let { ease(it, 130f) } ?: 1f
+            if (f != null) bubble(c, k, .8f + .2f * ease(f.at, 80f), 1f) else if (out < 1f) bubble(c, k, 1 - .1f * out, 1 - out)
+        }
+        fingers.forEach { if (it.options.isNotEmpty()) popup(c, it) }
+        if (moving) postInvalidateOnAnimation() else released.clear()
+    }
+
+    private val path = android.graphics.Path()
+
+    /** Σχέδιο με γραμμές στο κέντρο του [r], σε μονάδες dp. Τα βελάκια των γραμματοσειρών βγαίνουν αχνά. */
+    private fun arrow(c: Canvas, points: FloatArray, filled: Boolean) {
+        path.rewind()
+        for (i in points.indices step 2) {
+            val x = r.centerX() + points[i] * dp
+            val y = r.centerY() + points[i + 1] * dp
+            if (i == 0 || (points === BACK && i == 6)) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        if (points === UP) path.close()
+        pen.style = if (filled) Paint.Style.FILL_AND_STROKE else Paint.Style.STROKE
+        pen.strokeWidth = 1.8f * dp
+        pen.strokeJoin = Paint.Join.ROUND
+        pen.strokeCap = Paint.Cap.ROUND
+        c.drawPath(path, pen)
+        pen.style = Paint.Style.FILL
+    }
+
+    /** Το γράμμα πάνω από το δάχτυλο. */
+    private fun bubble(c: Canvas, k: Key, scale: Float, a: Float) {
+        val cx = ((k.x + k.w / 2) * u).coerceIn(.62f * u, width - .62f * u)
+        val bottom = bar + k.row * rh + 2 * dp
+        val h = min(rh, bottom - dp) * scale
+        r.set(cx - .6f * u * scale, bottom - h, cx + .6f * u * scale, bottom)
+        fill.color = alpha(cHit, a)
+        c.drawRoundRect(r, 9 * dp, 9 * dp, fill)
+        pen.typeface = Typeface.DEFAULT
+        pen.textSize = 29 * dp * scale
+        pen.color = alpha(-1, a)
+        c.drawText(shown(k), cx, r.centerY() - (pen.ascent() + pen.descent()) / 2, pen)
+    }
+
+    private fun popup(c: Canvas, f: Finger) {
+        val k = f.key ?: return
+        val w = u
+        // Η πρώτη επιλογή στέκεται ακριβώς πάνω από το πλήκτρο.
+        val left = (k.x + k.w / 2 - .5f - f.home) * u
+        val bottom = bar + k.row * rh + 2 * dp
+        val grow = ease(f.at + hold, 110f)
+        val h = min(rh, bottom - dp)
+        r.set(left - dp, bottom - h * (.7f + .3f * grow), left + f.options.size * w + dp, bottom)
+        fill.color = cFn
+        c.drawRoundRect(r, 9 * dp, 9 * dp, fill)
+        pen.typeface = Typeface.DEFAULT
+        val cy = bottom - h / 2
+        f.options.forEachIndexed { i, o ->
+            if (i == f.pick) {
+                r.set(left + i * w + 2 * dp, bottom - h + 4 * dp, left + (i + 1) * w - 2 * dp, bottom - 4 * dp)
+                fill.color = cHit
+                c.drawRoundRect(r, 7 * dp, 7 * dp, fill)
+            }
+            pen.textSize = 25 * dp
+            pen.color = if (i == f.pick) -1 else cInk
+            c.drawText(if (shift > 0) o.uppercase() else o, left + (i + .5f) * w, cy - (pen.ascent() + pen.descent()) / 2, pen)
+        }
+    }
+
+    private fun options(k: Key): List<String> {
+        if (k.act == Do.ENTER) return listOf(k.hint)
+        if (k.act == Do.TEXT) return if (k.label == ".") (if (greek) listOf("?", ";", "!", ":", "…", "-") else listOf("?", "!", ":", ";", "…", "-")) else listOf(k.hint, "'", "\"", "(", ")")
+        val marks = if (!greek) "" else when (k.label) {
+            "α" -> "ά"; "ε" -> "έ"; "η" -> "ή"; "ι" -> "ίϊΐ"; "ο" -> "ό"; "υ" -> "ύϋΰ"; "ω" -> "ώ"
+            else -> ""
+        }
+        // Πρώτα ο τόνος, μετά ο αριθμός ή το σύμβολο.
+        return (marks.take(1) + k.hint + marks.drop(1)).map { it.toString() }
+    }
+
+    private fun drawBar(c: Canvas) {
+        pen.textSize = 16 * dp
+        val y = chipBar / 2 - (pen.ascent() + pen.descent()) / 2
+        note?.let {
+            pen.typeface = bold
+            pen.color = cInk
+            c.drawText(it, width / 2f, y, pen)
+            return
+        }
+        val w = width / 3f
+        strip.slots.forEachIndexed { i, slot ->
+            val hit = fingers.any { it.chip == i }
+            if (hit && slot.chip != null) {
+                fill.color = cHit
+                r.set(i * w + 3 * dp, 5 * dp, (i + 1) * w - 3 * dp, chipBar - 3 * dp)
+                c.drawRoundRect(r, 8 * dp, 8 * dp, fill)
+            }
+            // Το παλιό σβήνει όσο έρχεται το νέο, στο ίδιο σημείο: η θέση δεν αδειάζει ποτέ.
+            val t = ease(slot.at, 150f)
+            if (t < 1f) slot.old?.let { word(c, it, i, w, 1 - t, hit) } else slot.old = null
+            slot.chip?.let { word(c, it, i, w, t, hit) }
+            if (i > 0 && chips.isNotEmpty()) {
+                fill.color = cFn
+                c.drawRect(i * w - dp / 2, 13 * dp, i * w + dp / 2, chipBar - 11 * dp, fill)
+            }
+        }
+    }
+
+    private fun word(c: Canvas, chip: Chip, i: Int, w: Float, a: Float, hit: Boolean) {
+        pen.typeface = if (i == 1) bold else Typeface.DEFAULT
+        pen.color = alpha(if (hit) -1 else if (chip.kind == 'r') cDim else cInk, a)
+        val s = fit(if (chip.kind == 'r') "«${chip.label}»" else chip.label, w - 14 * dp)
+        c.drawText(s, (i + .5f) * w, chipBar / 2 - (pen.ascent() + pen.descent()) / 2, pen)
+    }
+
+    /** Μικραίνει λίγο τα γράμματα· αν πάλι δεν χωρά, κρατά το τέλος, όπου είναι η λέξη που γράφεται. */
+    private fun fit(s: String, max: Float): String {
+        pen.textSize = 16 * dp
+        if (pen.measureText(s) <= max) return s
+        pen.textSize = 13 * dp
+        if (pen.measureText(s) <= max) return s
+        return "…" + s.takeLast(pen.breakText(s, false, max - pen.measureText("…"), null))
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        val i = e.actionIndex
+        val inPanel = page == Do.EMOJI && e.getY(i) < bar + 3 * rh
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> if (inPanel) { panel.down(e.getPointerId(i), e.getX(i), e.getY(i), e); return true }
+            MotionEvent.ACTION_MOVE -> e.findPointerIndex(panel.finger).let { if (panel.finger >= 0 && it >= 0) panel.move(e.getY(it), e) }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> if (e.getPointerId(i) == panel.finger) { panel.up(e.getX(i), e.getY(i), e); return true }
+            MotionEvent.ACTION_CANCEL -> panel.cancel()
+        }
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                // Χωρίς αναμονή για το επόμενο καρέ.
+                if (e.actionMasked == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(e)
+                down(e.getPointerId(i), e.getX(i), e.getY(i))
+            }
+            MotionEvent.ACTION_MOVE -> for (p in 0 until e.pointerCount) fingers.find { it.id == e.getPointerId(p) }?.let { move(it, e.getX(p)) }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> fingers.find { it.id == e.getPointerId(i) }?.let { up(it) }
+            MotionEvent.ACTION_CANCEL -> { fingers.forEach { stop(it); if (it.words >= 0) { out.selectWords(0); out.eraseSelected() } }; fingers.clear(); invalidate() }
+        }
+        return true
+    }
+
+    private fun down(id: Int, x: Float, y: Float) {
+        tick()
+        // Όποιο δάχτυλο κρατούσε γράμμα δεν μπορεί πια να το αλλάξει σε σύμβολο.
+        // Το enter γράφεται στο σήκωμα· αν προλάβει άλλο δάχτυλο, γράφεται πρώτα αυτό.
+        fingers.toList().forEach { if (it.options.isNotEmpty() || it.key?.act == Do.ENTER) up(it) else if (it.key?.act == Do.LETTER || it.key?.act == Do.SPACE) stop(it) }
+        if (y < chipBar) {
+            val n = if (note != null) -1 else (x / (width / 3f)).toInt().coerceIn(0, 2)
+            val f = Finger(id, null, n, x, y)
+            fingers += f
+            if (n >= 0) later(f, hold + 120) { val c = strip.at(n) ?: return@later; f.held = true; buzz(); out.pick(c, true) }
+            invalidate()
+            return
+        }
+        val gx = x / u
+        val gy = (y - bar) / rh
+        val row = kotlin.math.floor(gy).toInt().coerceIn(if (bar > chipBar) -1 else 0, 3)
+        // Κάθε σημείο ανήκει σε κάποιο πλήκτρο· δεν υπάρχουν κενά.
+        val k = keys.filter { it.row == row }.minByOrNull { if (gx < it.x) it.x - gx else if (gx > it.x + it.w) gx - it.x - it.w else 0f } ?: return
+        // Στο όριο τελείας και enter κερδίζει η τελεία.
+        if (k.act == Do.ENTER && gx < 8.7f) return press(id, keys.first { it.act == Do.TEXT && it.label == "." }, x, y)
+        press(id, k, x, y)
+    }
+
+    private fun press(id: Int, k: Key, x: Float, y: Float) {
+        val gx = x / u
+        val gy = (y - bar) / rh
+        val f = Finger(id, k, -1, x, y)
+        fingers += f
+        released -= k
+        when (k.act) {
+            Do.LETTER -> if (k.label == ";" && gx < .8f) out.symbol(";") else {
+                out.letter(gx, gy * ROW)
+                if (k.hint.isNotEmpty()) later(f, hold) { open(f) }
+            }
+            Do.SPACE -> {
+                // Η μηχανή ξέρει το space από το 3 ως το 7, όσο φαρδύ κι αν ζωγραφίζεται.
+                out.letter(gx.coerceIn(3.1f, 6.9f), gy * ROW)
+                later(f, hold) { f.held = true; buzz(); out.undoLetter() }
+                if (page != Do.LETTERS && page != Do.EMOJI) page = Do.LETTERS
+            }
+            Do.TEXT -> {
+                out.symbol(k.label)
+                if (k.hint.isNotEmpty()) later(f, hold) { open(f) }
+            }
+            Do.DEL -> { out.backspace(); repeat(f, 380) }
+            Do.SHIFT -> out.shift()
+            Do.ENTER -> later(f, hold) { f.held = true; buzz(); page = if (page == Do.EMOJI) Do.LETTERS else Do.EMOJI }
+            else -> page = k.act
+        }
+        invalidate()
+    }
+
+    private fun open(f: Finger) {
+        f.held = true
+        val all = options(f.key!!)
+        // Οι υπόλοιπες μπαίνουν μία δεξιά, μία αριστερά, όσο υπάρχει χώρος: οι πιο συχνές πιο κοντά.
+        val c = f.key.x + f.key.w / 2
+        val room = (9.55f - c).toInt()
+        val l = ArrayList<String>()
+        val r = ArrayList<String>()
+        for (o in all.drop(1)) if (r.size < room && (r.size <= l.size || l.size >= (c - .45f).toInt())) r += o else l += o
+        f.options = l.reversed() + all[0] + r
+        f.home = l.size
+        f.pick = f.home
+        buzz()
+        invalidate()
+    }
+
+    private fun move(f: Finger, x: Float) {
+        if (f.options.isNotEmpty()) {
+            val n = (f.home + ((x - f.x0) / (.85f * u)).roundToInt()).coerceIn(f.options.indices)
+            if (n != f.pick) { f.pick = n; invalidate() }
+            return
+        }
+        if (f.key?.act == Do.DEL) {
+            // Σύρσιμο αριστερά: μαρκάρει ολόκληρες λέξεις, το σήκωμα τις σβήνει.
+            val d = f.x0 - x
+            if (f.words < 0 && d < .4f * u) return
+            stop(f)
+            val n = if (d < .3f * u) 0 else 1 + ((d - .4f * u).coerceAtLeast(0f) / (.6f * u)).toInt()
+            if (n != f.words) {
+                f.words = n
+                tick()
+                out.selectWords(n)
+            }
+            return
+        }
+        if (f.key?.act != Do.SPACE) return
+        if (f.held) {
+            // Κρατημένο space: σύρσιμο για μετακίνηση του κέρσορα.
+            val step = 11 * dp
+            val n = ((x - f.x) / step).toInt()
+            if (n != 0) { f.x += n * step; out.moveCursor(n) }
+        } else if (!f.moved && abs(x - f.x0) > 1.1f * u) {
+            f.moved = true
+            stop(f)
+            out.undoLetter()
+            out.switchLanguage()
+        }
+    }
+
+    private fun up(f: Finger) {
+        fingers -= f
+        stop(f)
+        if (f.chip >= 0 && !f.held) strip.at(f.chip)?.let { out.pick(it, false) }
+        if (f.key?.act == Do.SPACE && !f.held && !f.moved) out.spaceUp()
+        if (f.key?.act == Do.ENTER && !f.held) out.enter()
+        if (f.words >= 0) out.eraseSelected()
+        f.key?.let { released[it] = SystemClock.uptimeMillis() }
+        f.options.getOrNull(f.pick)?.let { o ->
+            if (f.key!!.act == Do.TEXT) out.replaceSymbol(o)
+            else if (o[0].isLetter()) out.accent(o)
+            else { out.undoLetter(); out.symbol(o) }
+        }
+        invalidate()
+    }
+
+    private fun later(f: Finger, ms: Long, go: () -> Unit) {
+        f.timer = Runnable(go).also { timer.postDelayed(it, ms) }
+    }
+
+    private fun stop(f: Finger) {
+        f.timer?.let(timer::removeCallbacks)
+    }
+
+    private fun repeat(f: Finger, ms: Long): Unit = later(f, ms) { out.backspace(); repeat(f, 45) }
+
+    private fun tick() {
+        if (haptic > 0) performHapticFeedback(if (haptic == 1) HapticFeedbackConstants.CLOCK_TICK else HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)
+    }
+
+    private fun buzz() {
+        if (haptic > 0) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)
+    }
+
+    fun flash(s: String) {
+        note = s
+        invalidate()
+        timer.postDelayed({ if (note == s) { note = null; invalidate() } }, 1400)
+    }
+
+    companion object {
+        private const val SMILE = "☺\uFE0E"
+        private val UP = floatArrayOf(0f, -8.5f, 8.5f, .5f, 4f, .5f, 4f, 7.5f, -4f, 7.5f, -4f, .5f, -8.5f, .5f)
+        private val BACK = floatArrayOf(8f, -6f, 8f, 1.5f, -8f, 1.5f, -3.5f, -3f, -8f, 1.5f, -3.5f, 6f)
+    }
+}

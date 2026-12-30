@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="el"><head><meta charset="utf-8">
+<title>Δοκιμή διόρθωσης πληκτρολογίου</title>
+<meta name="claude:search" content="Πληκτρολόγιο δοκιμής για κινητό, ελληνικά και αγγλικά μαζί. Γράφεις γρήγορα πάνω στα πλήκτρα και η φράση διορθώνεται με τόνους, κενά που λείπουν και λάθος γράμματα. Άσπρη σελίδα με μπλε πληκτρολόγιο στο κάτω μέρος. Greek and English autocorrect keyboard demo, typing test.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Commissioner:wght@400;500;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0c1620);--ink:light-dark(#10202f,#eef4f8);--dim:light-dark(#5a6977,#9db0bf);--sea:light-dark(#0d5eaf,#0a3f76);--key:light-dark(#fff,#1d5c9c);--cap:light-dark(#10202f,#fff);--hit:#ffcf33}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Commissioner,system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}
+main{flex:1;overflow-y:auto;width:100%;max-width:640px;margin:0 auto;padding:20px 16px}
+h1{font-size:17px;font-weight:600;margin:0 0 2px}
+p{margin:0;color:var(--dim)}
+#text{font-size:clamp(26px,7vw,36px);line-height:1.25;font-weight:500;margin:22px 0 14px;overflow-wrap:anywhere;color:var(--ink)}
+#text::after{content:"";display:inline-block;width:2px;height:1em;vertical-align:-.15em;margin-left:3px;background:currentColor}
+#raw{overflow-wrap:anywhere}
+#info{font-size:14px;margin-top:10px}
+footer{background:var(--sea);padding-bottom:10px}
+#alts{display:flex;max-width:480px;margin:0 auto;height:48px}
+#alts button{flex:1;background:none;color:#fff;border:0;font:500 15px Commissioner,system-ui,sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 8px}
+#alts button{touch-action:manipulation;-webkit-user-select:none;user-select:none}#alts .b{font-weight:600}#alts .r{opacity:.85}
+#alts button:focus-visible{outline:2px solid var(--hit);outline-offset:-4px}
+#keys{position:relative;max-width:480px;margin:0 auto;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#keys div{position:absolute;padding:3px 2.5px;pointer-events:none}
+#keys b{display:flex;height:100%;align-items:center;justify-content:center;border-radius:7px;background:var(--key);color:var(--cap);font-weight:400;font-size:23px}
+#keys .fn b{background:#ffffff2e;color:#fff;font-size:15px;font-weight:500}
+#keys .on b{background:var(--hit);color:#10202f}
+</style></head><body>
+<main>
+<h1>Γράψε γρήγορα, χωρίς να διορθώνεις</h1>
+<p id="hint">Φορτώνει το λεξικό…</p>
+<div id="text" aria-live="polite"></div>
+<p id="raw"></p>
+<p id="info"></p>
+</main>
+<footer><div id="alts"></div><div id="keys" role="application" aria-label="Πληκτρολόγιο"></div></footer>
+<script type="module">
+const $ = i => document.getElementById(i), keys = $('keys'), H = 1.45;
+const EL = [';ςερτυθιοπ', 'ασδφγηξκλ', 'ζχψωβνμ'], EN = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm'], X0 = [0, .5, 1.5];
+let W, greek = true, touches = [], demo = true, done = '', boxes = [];
+
+function draw() {
+  boxes = [];
+  (greek ? EL : EN).forEach((r, y) => [...r].forEach((c, i) => boxes.push([X0[y] + i, y, 1, c, ''])));
+  boxes.push([8.5, 2, 1.5, '⌫', 'del'], [0, 3, 3, greek ? 'English' : 'Ελληνικά', 'lang'], [3, 3, 4, '', ''], [7, 3, 3, 'Καθάρισμα', 'clear']);
+  const u = keys.clientWidth / 10;
+  keys.style.height = 4 * H * u + 'px';
+  keys.replaceChildren(...boxes.map(([x, y, w, c, fn]) => {
+    const d = document.createElement('div'), b = document.createElement('b');
+    d.style.cssText = `left:${x * 10}%;top:${y * 25}%;width:${w * 10}%;height:25%`;
+    if (fn) d.className = 'fn';
+    b.textContent = c;
+    d.append(b);
+    return d;
+  }));
+}
+
+const str = p => new TextDecoder().decode(new Uint8Array(W.memory.buffer, p, W.result_len()));
+const send = (f, s, ...a) => { const b = new TextEncoder().encode(s), p = W.alloc(b.length); new Uint8Array(W.memory.buffer).set(b, p); f(p, b.length, ...a); };
+const keep = () => { try { localStorage.setItem('kb-user', str(W.save_user())); } catch {} };
+
+function show(ms) {
+  const [raw, ...lines] = str(W.result()).split('\n').map((l, i) => i ? l.split('\t') : l);
+  const words = lines.filter(l => l[0] === 'w').map(l => l[1]).join(' ');
+  $('text').textContent = [done, words].filter(Boolean).join(' ') + (raw.endsWith(' ') ? '\u00a0' : '');
+  $('raw').textContent = raw ? 'Πάτησες: ' + raw : '';
+  if (ms != null) $('info').textContent = `Διόρθωση σε ${ms.toFixed(1)} ms`;
+  $('alts').replaceChildren(...lines.filter(l => l[0] === 'c').map(([, kind, label, full]) => {
+    const b = document.createElement('button');
+    b.textContent = kind === 'r' ? `«${label}»` : label;
+    b.className = kind;
+    const pick = w => {
+      if (w) { send(W.learn, label, w); keep(); }
+      done = [done, full].filter(Boolean).join(' ');
+      demo = false;
+      clear(false);
+      if (w > 2) $('info').textContent = `Το «${label}» μπήκε στο λεξικό σου`;
+    };
+    // Κράτημα = προσθήκη στο λεξικό, απλό πάτημα = γράψ' το.
+    let t, held;
+    b.onpointerdown = () => { held = false; t = setTimeout(() => { held = true; pick(6); }, 450); };
+    b.onpointerup = b.onpointerleave = b.onpointercancel = () => clearTimeout(t);
+    b.onclick = () => { if (!held) pick(kind === 'r' ? 1.5 : 0); };
+    b.oncontextmenu = e => e.preventDefault();
+    return b;
+  }));
+}
+
+function clear(all = true) {
+  if (all) done = '';
+  touches = [];
+  W.layout(greek);
+  send(W.begin, done);
+  show();
+}
+
+function put(x, y) {
+  touches.push([x, y]);
+  W.touch(x, y);
+}
+
+const held = new Map();
+keys.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  if (!W) return;
+  const r = keys.getBoundingClientRect(), u = r.width / 10;
+  const x = (e.clientX - r.left) / u, y = (e.clientY - r.top) / u;
+  const row = Math.min(3, Math.floor(y / H));
+  let i = boxes.findIndex(b => b[1] === row && x >= b[0] && x < b[0] + b[2]);
+  const fn = i >= 0 ? boxes[i][4] : '';
+  if (i >= 0) { keys.children[i].classList.add('on'); held.set(e.pointerId, keys.children[i]); }
+  if (demo && fn !== 'lang') { demo = false; clear(); }
+  const t0 = performance.now();
+  if (fn === 'del') {
+    if (touches.length) { touches.pop(); W.backspace(); }
+    else done = done.split(' ').slice(0, -1).join(' ');
+  } else if (fn === 'clear') clear();
+  else if (fn === 'lang') {
+    const t = $('text').textContent.trim();
+    done = demo ? '' : t;
+    demo = false;
+    greek = !greek;
+    clear(false);
+    draw();
+  } else put(x, y);
+  show(fn ? null : performance.now() - t0);
+});
+for (const t of ['pointerup', 'pointercancel']) addEventListener(t, e => { held.get(e.pointerId)?.classList.remove('on'); held.delete(e.pointerId); });
+keys.addEventListener('contextmenu', e => e.preventDefault());
+
+async function start(saved) {
+  draw();
+  new ResizeObserver(draw).observe($('alts'));
+  try {
+    const wasm = await (await fetch('kbengine.wasm')).arrayBuffer();
+    const r = await fetch('model.bin');
+    if (!r.ok) throw Error(r.status);
+    const parts = [], rd = r.body.getReader();
+    let n = 0;
+    for (let c; !(c = await rd.read()).done;) { parts.push(c.value); n += c.value.length; $('hint').textContent = `Φορτώνει το λεξικό… ${(n / 1e6).toFixed(0)} MB`; }
+    let blob = new Blob(parts);
+    const h = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
+    let data = await (h[0] === 0x1f && h[1] === 0x8b ? new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))) : blob).arrayBuffer();
+    const w = (await WebAssembly.instantiate(wasm, {})).instance.exports;
+    const p = w.alloc(data.byteLength);
+    new Uint8Array(w.memory.buffer).set(new Uint8Array(data), p);
+    if (!w.load(p, data.byteLength)) throw Error('μοντέλο');
+    W = w;
+    try { send(W.load_user, localStorage.getItem('kb-user') || ''); } catch {}
+    $('hint').textContent = 'Στην μπάρα, σε «εισαγωγικά» είναι ό,τι πάτησες. Πάτα το για να γραφτεί, κράτα το για να μπει στο λεξικό σου.';
+    if (saved?.touches?.length || saved?.done) {
+      ({ greek, done } = saved);
+      demo = false;
+      W.layout(greek);
+      send(W.begin, done);
+      draw();
+      saved.touches.forEach(t => put(...t));
+    } else for (const c of 'καλημεραβτιβκανεις') {
+      const y = EL.findIndex(r => r.includes(c));
+      put(X0[y] + EL[y].indexOf(c) + .5, (y + .5) * H);
+    }
+    show();
+  } catch (e) {
+    $('hint').textContent = `Δεν φόρτωσε το λεξικό (${e.message}). Ξανάνοιξε τη σελίδα.`;
+  }
+}
+const hot = window.claude?.hot;
+hot?.snapshot(() => ({ touches: demo ? [] : touches, done, greek }));
+hot?.ready ? hot.ready(start) : start(hot?.data);
+</script></body></html>
