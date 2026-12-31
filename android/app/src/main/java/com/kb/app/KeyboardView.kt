@@ -22,7 +22,8 @@ import kotlin.math.roundToInt
 /** Ύψος σειράς στις μονάδες της μηχανής (πλάτος πλήκτρου = 1). */
 const val ROW = 1.45f
 
-class Chip(val kind: Char, val label: String, val full: String)
+/** Μια πρόταση της μπάρας, με τα κεφαλαία που θα γραφτεί. Το [plain] είναι η λέξη όπως την ξέρει η μηχανή. */
+class Chip(val kind: Char, val label: String, val full: String, val plain: String = label)
 
 /**
  * Όλο το πληκτρολόγιο σε ένα View με Canvas: καμία διάταξη, καμία δέσμευση μνήμης ανά πάτημα.
@@ -48,9 +49,13 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
         fun paste()
     }
 
-    enum class Do { LETTER, SPACE, TEXT, DEL, SHIFT, ENTER, SYMBOLS, MORE, LETTERS, EMOJI, SEARCH }
+    enum class Do { LETTER, SPACE, TEXT, DEL, SHIFT, ENTER, SYMBOLS, MORE, LETTERS, NUMBERS, EMOJI, SEARCH }
 
-    class Key(val x: Float, val row: Int, val w: Float, val label: String, val act: Do, val hint: String = "")
+    /** Τι δέχεται ένα πεδίο με αριθμούς: τα πλήκτρα της σελίδας [Do.NUMBERS]. */
+    enum class Pad { PIN, DIGITS, DECIMAL, SIGNED, PHONE, DATE }
+
+    /** Το [h] λέει πόσες σειρές πιάνει. */
+    class Key(val x: Float, val row: Int, val w: Float, val label: String, val act: Do, val hint: String = "", val h: Int = 1)
 
     private val timer = Handler(Looper.getMainLooper())
 
@@ -63,6 +68,8 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
     /** 0 = μικρά, 1 = ένα κεφαλαίο, 2 = κλειδωμένα. */
     var shift = 0
         set(v) { if (field != v) { field = v; invalidate() } }
+    /** Ορίζεται πριν από το [page]. */
+    var pad: Pad? = null
     var page = Do.LETTERS
         set(v) {
             if (v == Do.EMOJI) {
@@ -170,6 +177,8 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
         var words = -1
         var held = false
         var moved = false
+        /** Αν το γράμμα πατήθηκε κεφαλαίο: το shift σβήνει αμέσως μετά. */
+        var upper = false
         var timer: Runnable? = null
     }
 
@@ -185,11 +194,38 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
 
     private val fingers = ArrayList<Finger>()
     private val released = HashMap<Key, Long>()
+    /** Το τελευταίο γράμμα που πατήθηκε κεφαλαίο, όσο σβήνει το φουσκάκι του. */
+    private var upper: Key? = null
 
     init { apply(Prefs(ctx)) }
 
     private fun row(s: String, x0: Float, row: Int, act: Do, hints: String = "") =
         s.mapIndexed { i, c -> Key(x0 + i, row, 1f, c.toString(), act, hints.getOrNull(i)?.toString() ?: "") }
+
+    /** Μόνο αριθμοί, με όσα σύμβολα δέχεται το πεδίο. Στο PIN όπως στην οθόνη κλειδώματος του κινητού. */
+    private fun numpad(p: Pad): List<Key> {
+        val only = p == Pad.PIN || p == Pad.DIGITS
+        val w = if (only) 10f / 3 else 2.5f
+        // Αν μια σελίδα ζήτησε αριθμούς κατά λάθος, το κράτημα στο enter βγάζει τα γράμματα.
+        val abc = if (p == Pad.PIN) "" else if (greek) "αβγ" else "abc"
+        val out = ArrayList<Key>()
+        for (i in 0..8) out += Key(i % 3 * w, i / 3, w, "${i + 1}", Do.TEXT)
+        out += Key(w, 3, w, "0", Do.TEXT)
+        if (only) return out + Key(0f, 3, w, "⌫", Do.DEL) + Key(2 * w, 3, w, enterLabel, Do.ENTER, abc)
+        val (side, low) = when (p) {
+            Pad.PHONE -> "+-" to "*#"
+            Pad.DATE -> "/:" to "-."
+            Pad.SIGNED -> "-" to ",."
+            else -> "" to ",."
+        }
+        out += Key(0f, 3, w, low.take(1), Do.TEXT)
+        out += Key(2 * w, 3, w, low.drop(1), Do.TEXT)
+        // Ό,τι περισσεύει στη δεξιά στήλη το παίρνουν το ⌫ και το enter.
+        out += Key(3 * w, 0, w, "⌫", Do.DEL, h = if (side.isEmpty()) 2 else 1)
+        side.forEachIndexed { i, c -> out += Key(3 * w, 1 + i, w, c.toString(), Do.TEXT) }
+        val tall = if (side.length == 2) 1 else 2
+        return out + Key(3 * w, 4 - tall, w, enterLabel, Do.ENTER, abc, tall)
+    }
 
     private fun build() {
         val bottom = { left: String, go: Do ->
@@ -207,6 +243,7 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
                 Key(0f, 2, 1.5f, "=\\<", Do.MORE) + row("*\"':;!?", 1.5f, 2, Do.TEXT) + del + bottom("αβγ", Do.LETTERS)
             Do.MORE -> row("~`|•√π÷×§∆", 0f, 0, Do.TEXT) + row("£$¥^°={}\\%", 0f, 1, Do.TEXT) +
                 Key(0f, 2, 1.5f, "123", Do.SYMBOLS) + row("«»<>[]…", 1.5f, 2, Do.TEXT) + del + bottom("αβγ", Do.LETTERS)
+            Do.NUMBERS -> numpad(pad ?: Pad.DIGITS)
             Do.EMOJI -> listOf(
                 Key(0f, 3, 1.5f, if (greek) "αβγ" else "abc", Do.LETTERS), Key(1.5f, 3, 1.3f, "", Do.SEARCH), Key(2.8f, 3, 4.2f, "", Do.SPACE),
                 Key(7f, 3, 1.5f, "⌫", Do.DEL), Key(8.5f, 3, 1.5f, enterLabel, Do.ENTER),
@@ -263,10 +300,10 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
         } else drawBar(c)
         val swap = ease(swapAt, 180f)
         for (k in keys) {
-            r.set(k.x * u + 2.5f * dp, (if (k.row < 0) chipBar else bar + k.row * rh) + 3.5f * dp, (k.x + k.w) * u - 2.5f * dp, bar + (k.row + 1) * rh - 3.5f * dp)
+            r.set(k.x * u + 2.5f * dp, (if (k.row < 0) chipBar else bar + k.row * rh) + 3.5f * dp, (k.x + k.w) * u - 2.5f * dp, bar + (k.row + k.h) * rh - 3.5f * dp)
             // Το χρώμα έρχεται αμέσως και φεύγει απαλά.
             val on = if (fingers.any { it.key === k }) 1f else released[k]?.let { 1 - ease(it, 220f) } ?: 0f
-            val fn = k.act != Do.LETTER && k.act != Do.SPACE && !(k.act == Do.TEXT && k.row in 0..2)
+            val fn = if (page == Do.NUMBERS) !k.label[0].isDigit() else k.act != Do.LETTER && k.act != Do.SPACE && !(k.act == Do.TEXT && k.row in 0..2)
             val lock = k.act == Do.SHIFT && shift == 2 && !search.on
             val base = if (fn) cFn else cKey
             val lit = on * if (k.act == Do.LETTER) .55f else 1f
@@ -282,7 +319,7 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
                 c.drawRoundRect(r.left, r.top + 5 * dp, r.right, r.bottom - 5 * dp, r.height() / 2, r.height() / 2, fill)
             }
             pen.typeface = Typeface.DEFAULT
-            pen.textSize = (if (k.act == Do.SPACE) 13f else if (fn && k.label.length > 1) 15f else 23f) * dp
+            pen.textSize = (if (k.act == Do.SPACE) 13f else if (fn && k.label.length > 1) 15f else if (page == Do.NUMBERS) 27f else 23f) * dp
             val ink = if (k.act == Do.SPACE) (if (borders) cDim else cTextDim) else if (fn) cFnInk else cInk
             pen.color = if (lock) cHitInk else blend(ink, cHitInk, on)
             val label = if (k.act == Do.SPACE) (if (greek) "‹ Ελληνικά ›" else "‹ English ›") else if (k.act == Do.SHIFT && caps) "⬆" else shown(k)
@@ -298,7 +335,7 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
             if (hints && k.hint.isNotEmpty()) {
                 pen.textSize = 10 * dp
                 pen.color = alpha(if (fn && borders) dim(cFn) else cDim, 1 - on)
-                c.drawText(options(k).take(2).joinToString(" "), r.right - (if (options(k).size > 1) 10 else 7) * dp, r.top + 12 * dp, pen)
+                c.drawText(options(k).take(2).joinToString(" "), r.right - (if (k.hint.length > 1) 13 else if (options(k).size > 1) 10 else 7) * dp, r.top + 12 * dp, pen)
             }
         }
         if (bubbles) for (k in keys) if (k.act == Do.LETTER) {
@@ -342,7 +379,7 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
         pen.typeface = Typeface.DEFAULT
         pen.textSize = 29 * dp * scale
         pen.color = alpha(cHitInk, a)
-        c.drawText(shown(k), cx, r.centerY() - (pen.ascent() + pen.descent()) / 2, pen)
+        c.drawText(if (upper === k) k.label.uppercase() else k.label, cx, r.centerY() - (pen.ascent() + pen.descent()) / 2, pen)
     }
 
     private fun popup(c: Canvas, f: Finger) {
@@ -366,7 +403,7 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
             }
             pen.textSize = 25 * dp
             pen.color = if (i == f.pick) cHitInk else ink(cFn)
-            c.drawText(if (caps) o.uppercase() else o, left + (i + .5f) * w, cy - (pen.ascent() + pen.descent()) / 2, pen)
+            c.drawText(if (f.upper) o.uppercase() else o, left + (i + .5f) * w, cy - (pen.ascent() + pen.descent()) / 2, pen)
         }
     }
 
@@ -580,9 +617,9 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
         val gy = (y - bar) / rh
         val row = kotlin.math.floor(gy).toInt().coerceIn(if (numberRow) -1 else 0, 3)
         // Κάθε σημείο ανήκει σε κάποιο πλήκτρο· δεν υπάρχουν κενά.
-        val k = keys.filter { it.row == row }.minByOrNull { if (gx < it.x) it.x - gx else if (gx > it.x + it.w) gx - it.x - it.w else 0f } ?: return
+        val k = keys.filter { row in it.row until it.row + it.h }.minByOrNull { if (gx < it.x) it.x - gx else if (gx > it.x + it.w) gx - it.x - it.w else 0f } ?: return
         // Στο όριο τελείας και enter κερδίζει η τελεία.
-        if (k.act == Do.ENTER && gx < 8.7f) return press(id, keys.first { it.act == Do.TEXT && it.label == "." }, x, y)
+        if (k.act == Do.ENTER && gx < 8.7f && page != Do.NUMBERS) return press(id, keys.first { it.act == Do.TEXT && it.label == "." }, x, y)
         press(id, k, x, y)
     }
 
@@ -590,6 +627,8 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
         val gx = x / u
         val gy = (y - bar) / rh
         val f = Finger(id, k, -1, x, y)
+        f.upper = caps && k.act == Do.LETTER
+        if (f.upper) upper = k else if (upper === k) upper = null
         fingers += f
         released -= k
         feel.tap(when (k.act) { Do.SPACE -> Feel.Tap.SPACE; Do.DEL -> Feel.Tap.DELETE; Do.ENTER -> Feel.Tap.ENTER; else -> Feel.Tap.KEY })
@@ -611,7 +650,7 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
             Do.DEL -> { out.backspace(); repeat(f, 380) }
             Do.SHIFT -> out.shift()
             Do.SEARCH -> { search.open(); page = Do.LETTERS }
-            Do.ENTER -> later(f, hold) { f.held = true; feel.hold(); page = if (page == Do.EMOJI) Do.LETTERS else Do.EMOJI }
+            Do.ENTER -> if (page != Do.NUMBERS || pad != Pad.PIN) later(f, hold) { f.held = true; feel.hold(); page = if (page == Do.EMOJI || page == Do.NUMBERS) Do.LETTERS else Do.EMOJI }
             else -> page = k.act
         }
         invalidate()

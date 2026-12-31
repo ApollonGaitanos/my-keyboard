@@ -48,6 +48,8 @@ pub struct User {
     count: Vec<Habit>,
     /// Λέξη με πεζά → θέση στο `words`.
     index: HashMap<String, u32>,
+    /// Λέξεις του γενικού λεξικού που ο χρήστης διάλεξε να γράφονται με άλλα κεφαλαία («apple», «Κόκκινος»), με τους βαθμούς τους.
+    forms: HashMap<u32, (String, f32)>,
     /// Πόσες λέξεις έχουν γραφτεί συνολικά.
     typed: u32,
     pub nodes: Vec<Node>,
@@ -88,6 +90,36 @@ impl User {
         (self.nodes, self.node_words) = build_trie(&list, m.nodes.len() as u32, m.node_words.len() as u32);
     }
 
+    /// Πώς γράφεται μια λέξη.
+    pub fn name<'a>(&'a self, m: &'a Model, w: u32) -> &'a str {
+        match (w as usize).checked_sub(m.words.len()) {
+            Some(i) => &self.words[i],
+            None => self.forms.get(&w).filter(|f| f.1 >= LEARN_AFTER).map_or(&m.words[w as usize], |f| &f.0),
+        }
+    }
+
+    /// Κρατά τα κεφαλαία μιας λέξης όπως τα θέλει ο χρήστης.
+    fn spell(&mut self, m: &Model, id: u32, w: &str, weight: f32) {
+        match (id as usize).checked_sub(m.words.len()) {
+            // Δική του λέξη: κεφαλαίο που έβαλε μένει, και φεύγει μόνο αν διαλέξει ο ίδιος τη μορφή με τα μικρά.
+            Some(i) => {
+                if weight > TYPED || w.contains(char::is_uppercase) {
+                    self.words[i] = w.into();
+                }
+            }
+            None if weight > TYPED && w == m.words[id as usize] => {
+                self.forms.remove(&id);
+            }
+            // Λέξη του λεξικού: με μικρά αρκεί να τη διαλέξει από την μπάρα, με κεφαλαίο πρέπει να την προσθέσει ο ίδιος,
+            // γιατί το «Κόκκινος» μπορεί να είναι όνομα μόνο αυτή τη φορά.
+            None if weight >= ADDED || weight > TYPED && !w.contains(char::is_uppercase) => {
+                let f = self.forms.entry(id).or_default();
+                *f = (w.into(), if f.0 == w { f.1 + weight } else { weight });
+            }
+            None => {}
+        }
+    }
+
     pub fn find(&self, m: &Model, w: &str) -> Option<u32> {
         let w = w.to_lowercase();
         m.find(&w).or_else(|| self.index.get(&w).map(|i| m.words.len() as u32 + i))
@@ -126,6 +158,7 @@ impl User {
                     (m.words.len() + self.words.len() - 1) as u32
                 }
             };
+            self.spell(m, id, w, weight);
             self.typed = self.typed.saturating_add(1);
             let at = self.now();
             if id as usize >= m.words.len() {
@@ -155,8 +188,11 @@ impl User {
         self.next.get(&c1).into_iter().flat_map(|x| x.1.keys().copied())
     }
 
-    /// Σβήνει μια λέξη που έμαθε. Οι λέξεις του γενικού λεξικού δεν αλλάζουν.
+    /// Σβήνει μια λέξη που έμαθε. Οι λέξεις του γενικού λεξικού ξαναγράφονται όπως ήταν.
     pub fn forget(&mut self, m: &Model, w: &str) {
+        if let Some(id) = m.find(&w.to_lowercase()) {
+            self.forms.remove(&id);
+        }
         if let Some(&i) = self.index.get(&w.to_lowercase()) {
             self.count[i as usize].n = 0.0;
             self.rebuild(m);
@@ -187,6 +223,11 @@ impl User {
         for i in (0..self.words.len()).filter(|&i| kept(i)) {
             s += &format!("w {} {} {}\n", self.words[i], self.count[i].n, self.count[i].at);
         }
+        let mut forms: Vec<&(String, f32)> = self.forms.values().collect();
+        forms.sort_by(|a, b| a.0.cmp(&b.0));
+        for (w, n) in forms {
+            s += &format!("f {w} {n}\n");
+        }
         for (_, (a, b, h)) in pairs {
             s += &format!("n {} {} {} {}\n", name(a), name(b), h.n, h.at);
         }
@@ -202,6 +243,11 @@ impl User {
             match f[..] {
                 ["t", _] => u.typed = at(1),
                 ["w", w, c] | ["w", w, c, _] => u.push(w, Habit { n: c.parse().unwrap_or(0.0), at: at(3) }),
+                ["f", w, c] => {
+                    if let Some(id) = m.find(&w.to_lowercase()) {
+                        u.forms.insert(id, (w.into(), c.parse().unwrap_or(0.0)));
+                    }
+                }
                 ["n", a, b, c] | ["n", a, b, c, _] => {
                     let a = if a == "<s>" { Some(BOS) } else { u.find(m, a) };
                     if let (Some(a), Some(b), Ok(n)) = (a, u.find(m, b), c.parse()) {

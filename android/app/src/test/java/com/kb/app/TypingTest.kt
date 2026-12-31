@@ -491,6 +491,181 @@ class TypingTest {
         assertEquals(emptyList<String>(), Engine.learned())
     }
 
+    private val sentences = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+
+    /** Όπως το [type], με «^» για shift, «~» για κλείδωμα των κεφαλαίων και «_» για ξεκλείδωμα. */
+    private fun shifted(t: String) {
+        for (c in t) when (c) {
+            '^' -> { pause(400); key(.7f, 2) }
+            '~' -> { pause(400); key(.7f, 2); key(.7f, 2) }
+            '_' -> key(.7f, 2)
+            else -> type(c.toString())
+        }
+    }
+
+    @Test fun capitalsStayWhereTheyWereTyped() {
+        fun check(t: String, out: String) { open(); shifted(t); assertEquals(t, out, text()) }
+        check("ειδα την ^μαρια ", "είδα την Μαρία ")
+        check("~καλημερα_ τι κανεισ ", "ΚΑΛΗΜΕΡΑ τι κάνεις ")
+        check("~δεη_ και ~κτελ_ ", "ΔΕΗ και ΚΤΕΛ ")
+        check("~α_ ", "ΤΑ ")
+        // Όνομα που δεν υπάρχει στο λεξικό: με κεφαλαίο μένει.
+        check("ο ^βρζκ ηρθε ", "ο Βρζκ ήρθε ")
+        s.switchLanguage()
+        check("i^phone ", "iPhone ")
+        check("^mc^donald ", "McDonald ")
+        check("the ^zorp ", "the Zorp ")
+        check("^teh ", "The ")
+        check("~dont_ ", "DON'T ")
+    }
+
+    /** Πεδία που ζητούν κεφαλαίο σε κάθε λέξη ή παντού, π.χ. ονοματεπώνυμο και κωδικός κράτησης. */
+    @Test fun fieldsThatAskForCapitals() {
+        open(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+        type("μαρια παπαδοπουλου ")
+        assertEquals("Μαρία Παπαδοπούλου ", text())
+        assertEquals(1, v.shift)
+        key(9.2f, 2)
+        assertEquals("μέσα στη λέξη όχι", 0, v.shift)
+        // Έτσι ακριβώς ανοίγει το όνομα στις Επαφές της Google: χωρίς TYPE_CLASS_TEXT.
+        open(InputType.TYPE_TEXT_VARIATION_PERSON_NAME or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+        type("μαρια παπαδοπουλου ")
+        assertEquals("Μαρία Παπαδοπούλου ", text())
+        open(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS)
+        type("μαρια και ")
+        assertEquals("ΜΑΡΙΑ ΚΑΙ ", text())
+        // Το κλείδωμα δεν περνά στο επόμενο πεδίο.
+        open(sentences)
+        assertEquals(1, v.shift)
+        type("ναι")
+        key(7.5f, 3)
+        assertEquals("Ναι. ", text())
+        assertEquals(1, v.shift)
+        type("οχι ")
+        assertEquals("Ναι. Όχι ", text())
+        assertEquals(0, v.shift)
+    }
+
+    @Test fun stripShowsCapitals() {
+        fun go(t: String, slot: Int): String { open(); shifted(t); pause(450); val c = strip()[slot]; chip(c); assertEquals("$t: $c", c, text().trimEnd().takeLast(c.length)); return text() }
+        assertTrue(go("^μαρι", 1).startsWith("Μαρ"))
+        assertTrue(go("~μαρι_", 1).startsWith("ΜΑΡΙ"))
+        assertEquals("είδα Βρ ", go("ειδα ^βρ", 0))
+        // Τα κεφαλαία των προηγούμενων λέξεων μένουν κι όταν διαλέγεις την επόμενη από την μπάρα.
+        assertTrue(go("^μαρια και ^γιωργ", 1).startsWith("Μαρία και Γι"))
+        // Η επόμενη λέξη προτείνεται όπως θα γραφτεί.
+        open()
+        type("τι ")
+        pause(450)
+        val next = strip()[1]
+        key(.7f, 2)
+        pause(450)
+        assertEquals(next.replaceFirstChar(Char::uppercaseChar), strip()[1])
+        chip(strip()[1])
+        assertEquals("τι ${next.replaceFirstChar(Char::uppercaseChar)} ", text())
+    }
+
+    @Test fun shiftTapsTurnOffAndLock() {
+        open(sentences)
+        assertEquals(1, v.shift)
+        key(.7f, 2)
+        assertEquals("το κεφαλαίο της αρχής σβήνει με ένα πάτημα", 0, v.shift)
+        type("ναι ")
+        assertEquals("ναι ", text())
+        pause(400)
+        key(.7f, 2); key(.7f, 2)
+        assertEquals(2, v.shift)
+        key(.7f, 2)
+        assertEquals(0, v.shift)
+        // Κεφαλαίο, γράμμα, κεφαλαίο στα γρήγορα δεν κλειδώνει.
+        key(.7f, 2); type("α"); key(.7f, 2)
+        assertEquals(1, v.shift)
+    }
+
+    @Test fun capitalsAreLearnedOnlyWhenMeant() {
+        s.switchLanguage()
+        // Στην αρχή της πρότασης το κεφαλαίο μπαίνει μόνο του: η λέξη μαθαίνεται με μικρά.
+        repeat(4) { open(sentences); type("zorpix"); chip("Zorpix"); assertEquals("Zorpix ", text()) }
+        assertEquals(listOf("zorpix"), Engine.learned())
+        open()
+        type("the zorpix ")
+        assertEquals("the zorpix ", text())
+        Engine.forget("zorpix")
+        // Όποιος το βάζει μόνος του γράφει όνομα.
+        repeat(4) { open(); shifted("the ^zorpix"); chip("Zorpix") }
+        assertEquals(listOf("Zorpix"), Engine.learned())
+        open()
+        type("the zorpix ")
+        assertEquals("the Zorpix ", text())
+        // Λέξη που το λεξικό θέλει με κεφαλαίο: όποιος την προσθέσει με μικρό, έτσι θα τη βλέπει, ως να την ξεχάσει.
+        fun now(t: String): String { open(); type(t); return text() }
+        assertEquals("my Android ", now("my android "))
+        open()
+        type("my android")
+        chip("android", 500)
+        assertEquals("my android ", now("my android "))
+        assertTrue("android" in Engine.learned())
+        Engine.forget("android")
+        assertEquals("my Android ", now("my android "))
+        // Κοινή λέξη που γράφτηκε και ως όνομα δεν αποκτά κεφαλαίο, εκτός αν την προσθέσει ο ίδιος.
+        repeat(4) { open(); shifted("the ^apple"); chip("Apple") }
+        assertEquals("the apple ", now("the apple "))
+        open()
+        shifted("the ^apple")
+        chip("Apple", 500)
+        assertEquals("the Apple ", now("the apple "))
+        Engine.forget("apple")
+        assertEquals("the apple ", now("the apple "))
+    }
+
+    @Test fun numberFieldsHaveOnlyNumbers() {
+        val number = InputType.TYPE_CLASS_NUMBER
+        /** Πατά όλα τα σημεία του πληκτρολογίου, εκτός από το ⌫ και το enter. */
+        fun sweep(cols: Int, rows: IntRange = 0..3): String {
+            val w = 10f / cols
+            for (r in rows) for (c in 0 until cols) key(c * w + w / 2, r)
+            return text()
+        }
+        open(number or InputType.TYPE_NUMBER_VARIATION_PASSWORD)
+        shot("pin")
+        assertEquals(KeyboardView.Do.NUMBERS, v.page)
+        assertEquals("123456789", sweep(3, 0..2))
+        key(5f, 3)
+        assertEquals("1234567890", text())
+        key(1.5f, 3)
+        assertEquals("123456789", text())
+        // Στο PIN το κράτημα στο enter δεν ανοίγει τίποτα.
+        key(8.5f, 3, 600)
+        assertEquals(KeyboardView.Do.NUMBERS, v.page)
+        // Και στις άκρες των πλακιδίων γράφεται αριθμός.
+        open(number or InputType.TYPE_NUMBER_VARIATION_PASSWORD)
+        for (x in listOf(.05f, 3.3f, 3.4f, 6.6f, 6.7f, 9.95f)) key(x, 2)
+        assertEquals("778899", text())
+        val sends0 = sends
+        key(7f, 3)
+        assertEquals(sends0 + 1, sends)
+
+        open(number)
+        assertEquals("123456789", sweep(3, 0..2))
+        shot("digits")
+        key(8.5f, 3, 600)
+        assertEquals("τα γράμματα βγαίνουν με κράτημα στο enter", KeyboardView.Do.LETTERS, v.page)
+
+        fun fields(type: Int, name: String, taps: List<Pair<Float, Int>>, out: String) {
+            open(type)
+            shot(name)
+            for ((x, r) in taps) key(x, r)
+            assertEquals(name, out, text())
+            assertEquals(name, KeyboardView.Do.NUMBERS, v.page)
+        }
+        fields(number or InputType.TYPE_NUMBER_FLAG_DECIMAL, "decimal", listOf(1f to 0, 6f to 3, 3.7f to 3, 6f to 1, 9f to 1), "1.0")
+        fields(number or InputType.TYPE_NUMBER_FLAG_SIGNED or InputType.TYPE_NUMBER_FLAG_DECIMAL, "signed", listOf(9f to 1, 1f to 0, 6f to 3, 6f to 2, 6f to 2, 9f to 0), "-1.9")
+        fields(InputType.TYPE_CLASS_PHONE, "phone", listOf(9f to 1, 6f to 0, 3.7f to 3, 1f to 3, 6f to 3, 9f to 2, 6f to 2), "+30*#-9")
+        fields(InputType.TYPE_CLASS_DATETIME, "date", listOf(6f to 0, 1f to 0, 9f to 1, 1f to 0, 3.7f to 0, 9f to 2, 3.7f to 3), "31/12:0")
+        open()
+        assertEquals(KeyboardView.Do.LETTERS, v.page)
+    }
+
     @Test fun spacesAroundPunctuation() {
         type("ελα ")
         key(7.5f, 3); key(7.5f, 3); key(7.5f, 3)

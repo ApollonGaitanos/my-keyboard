@@ -337,3 +337,54 @@ fn chosen_accent_survives_backspace() {
         assert_eq!(typed(&mut d, rest), want);
     }
 }
+
+/// Πληκτρολογεί μια λέξη με κεφαλαίο που έβαλε ο ίδιος ο χρήστης.
+fn named(d: &mut Decoder, s: &str) -> String {
+    for (i, k) in s.chars().filter_map(char_key).enumerate() {
+        let (x, y) = CENTERS[k as usize];
+        if i == 0 { d.capital(x, y) } else { d.touch(x, y) }
+    }
+    d.text()
+}
+
+#[test]
+fn capital_means_a_name() {
+    let m = model();
+    let mut d = Decoder::new(&m, Params::default(), true);
+    d.begin("ήρθε ο ");
+    assert_ne!(typed(&mut d, "βρζκ"), "βρζκ");
+    d.begin("ήρθε ο ");
+    assert_eq!(named(&mut d, "βρζκ"), "βρζκ");
+    // Ένα λάθος σε γνωστό όνομα διορθώνεται όπως πριν.
+    d.begin("ήρθε η ");
+    assert_eq!(named(&mut d, "μσρια"), "Μαρία");
+    // Η διόρθωση μετά από ⌫ δεν ξεχνά ότι ήταν όνομα.
+    d.begin("ήρθε ο ");
+    named(&mut d, "βρζκα");
+    d.backspace();
+    assert_eq!(d.text(), "βρζκ");
+}
+
+#[test]
+fn chosen_case_is_kept_and_saved() {
+    let m = model();
+    let mut d = Decoder::new(&m, Params::default(), false);
+    assert_eq!(typed(&mut d, "my android "), "my Android");
+    d.learn("", "android", ADDED);
+    d.learn("", "Apple", ADDED);
+    d.user = Rc::new(User::load(&m, &d.user.save(&m)));
+    d.begin("");
+    assert_eq!(typed(&mut d, "my android "), "my android");
+    d.begin("");
+    assert_eq!(typed(&mut d, "my apple "), "my Apple");
+    d.forget("android");
+    d.begin("");
+    assert_eq!(typed(&mut d, "my android "), "my Android");
+    // Κεφαλαίο που γράφτηκε ή διαλέχτηκε απλώς δεν αλλάζει κοινή λέξη.
+    d.forget("apple");
+    for _ in 0..5 {
+        d.learn("", "Apple", PICKED);
+    }
+    d.begin("");
+    assert_eq!(typed(&mut d, "my apple "), "my apple");
+}

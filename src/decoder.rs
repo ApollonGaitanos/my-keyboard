@@ -28,6 +28,9 @@ pub struct Params {
     pub stretch: f32,
     /// Μετά το ⌫: πόσο πιο πιθανή πρέπει να είναι η λέξη από τα πλήκτρα, για να κερδίσει εκείνη που φαίνεται.
     pub unseen: f32,
+    /// Λέξη που ο χρήστης άρχισε επίτηδες με κεφαλαίο: πόσο πιο πιθανό είναι ένα όνομα του λεξικού, και ένα που δεν ξέρουμε.
+    pub cap_name: f32,
+    pub cap_new: f32,
     /// Προτίμηση σε αυτό που πράγματι πατήθηκε.
     pub literal: f32,
     /// Πόσες τελειωμένες λέξεις μένουν ανοιχτές για διόρθωση (0 = όλες). Το εφαρμόζει όποιος καλεί τη μηχανή.
@@ -54,6 +57,8 @@ impl Default for Params {
             oov: -5.0,
             stretch: -5.0,
             unseen: 3.0,
+            cap_name: 1.5,
+            cap_new: 3.0,
             literal: 1.5,
             keep: 0,
             beam: 250,
@@ -122,6 +127,8 @@ pub struct Decoder<'m> {
     touches: Vec<(f32, f32)>,
     /// Τονισμένο γράμμα που διάλεξε ρητά ο χρήστης σε αυτό το άγγιγμα.
     marks: Vec<Option<char>>,
+    /// Αγγίγματα που άρχισαν λέξη με κεφαλαίο επίτηδες, όχι επειδή αρχίζει πρόταση.
+    caps: Vec<bool>,
     beams: Vec<Vec<Hyp>>,
     ctx: HashMap<(u32, u32), Ctx>,
     kept: Option<Kept>,
@@ -155,7 +162,7 @@ fn low(c: char) -> char {
 
 impl<'m> Decoder<'m> {
     pub fn new(m: &'m Model, p: Params, greek_layout: bool) -> Self {
-        let mut d = Decoder { m, p, user: Default::default(), greek: greek_layout, before: (BOS, BOS), hist: vec![], touches: vec![], marks: vec![], beams: vec![], ctx: HashMap::new(), kept: None, old: Default::default() };
+        let mut d = Decoder { m, p, user: Default::default(), greek: greek_layout, before: (BOS, BOS), hist: vec![], touches: vec![], marks: vec![], caps: vec![], beams: vec![], ctx: HashMap::new(), kept: None, old: Default::default() };
         d.reset();
         d
     }
@@ -163,6 +170,7 @@ impl<'m> Decoder<'m> {
     pub fn reset(&mut self) {
         self.touches.clear();
         self.marks.clear();
+        self.caps.clear();
         self.ctx.clear();
         self.hist = vec![Hist { prev: 0, word: BOS, start: 0, end: 0 }];
         self.beams = vec![vec![Hyp { score: 0.0, f: 0.0, node: 0, c2: self.before.0, c1: self.before.1, hist: 0, start: 0, from: 0, pend: NONE, a: 26, b: 26, lit: true }]];
@@ -284,8 +292,9 @@ impl<'m> Decoder<'m> {
     fn replay(&mut self) {
         let t = std::mem::take(&mut self.touches);
         let k = std::mem::take(&mut self.marks);
+        let c = std::mem::take(&mut self.caps);
         self.reset();
-        t.into_iter().zip(k).for_each(|((x, y), k)| self.press(x, y, k));
+        t.into_iter().zip(k).zip(c).for_each(|(((x, y), k), c)| self.press(x, y, k, c));
     }
 
     pub fn learn(&mut self, before: &str, text: &str, weight: f32) {
@@ -398,16 +407,22 @@ impl<'m> Decoder<'m> {
     }
 
     pub fn touch(&mut self, x: f32, y: f32) {
-        self.press(x, y, None)
+        self.press(x, y, None, false)
+    }
+
+    /// Άγγιγμα με κεφαλαίο που έβαλε ο ίδιος ο χρήστης στην αρχή της λέξης: μάλλον γράφει όνομα.
+    pub fn capital(&mut self, x: f32, y: f32) {
+        self.press(x, y, None, true)
     }
 
     /// Το τελευταίο άγγιγμα γίνεται ακριβώς αυτό το γράμμα, με τον τόνο του.
     pub fn accent(&mut self, c: char) {
         let c = c.to_lowercase().next().unwrap_or(c);
         if let (false, Some(k)) = (self.is_empty(), char_key(c)) {
+            let cap = *self.caps.last().unwrap();
             self.backspace();
             let (x, y) = CENTERS[k as usize];
-            self.press(x, y, Some(c));
+            self.press(x, y, Some(c), cap);
         }
     }
 
@@ -419,12 +434,13 @@ impl<'m> Decoder<'m> {
         })
     }
 
-    fn press(&mut self, x: f32, y: f32, mark: Option<char>) {
+    fn press(&mut self, x: f32, y: f32, mark: Option<char>, cap: bool) {
         let m = self.m;
         let p = self.p.clone();
         let t = self.touches.len() as u32;
         self.touches.push((x, y));
         self.marks.push(mark);
+        self.caps.push(cap);
         let mut lp = self.touch_lp(x, y);
         let near = nearest(x, y);
         let mark = mark.or(self.kept.as_ref().and_then(|k| *k.marks.get(t as usize)?));
@@ -536,7 +552,7 @@ impl<'m> Decoder<'m> {
             if h.node == 0 {
                 if h.start == t && near != SPACE {
                     let l = !self.greek as usize;
-                    let s = h.score + p.oov + lp[near as usize] + p.alpha * m.char_lp(l, 26, 26, near);
+                    let s = h.score + p.oov + if cap { p.cap_new } else { 0.0 } + lp[near as usize] + p.alpha * m.char_lp(l, 26, 26, near);
                     out.push(Hyp { score: s, f: s, node: OOV, a: 26, b: near, ..*h });
                 }
                 continue;
@@ -613,7 +629,7 @@ impl<'m> Decoder<'m> {
         let mut out = vec![];
         // Η λέξη ίσως αρχίζει μετά από ένα β που ήταν κενό.
         for s in from..=end - run {
-            let (mut a, mut b, mut raw) = (26, 26, self.p.oov);
+            let (mut a, mut b, mut raw) = (26, 26, self.p.oov + if self.caps[s] { self.p.cap_new } else { 0.0 });
             for i in s..end {
                 let k = self.key(i);
                 let lp = if self.marks[i].is_some() { 0.0 } else { self.touch_lp(self.touches[i].0, self.touches[i].1)[k as usize] };
@@ -718,7 +734,8 @@ impl<'m> Decoder<'m> {
     fn finish_word(&mut self, h: &Hyp, w: u32, cost: f32) -> Hyp {
         let c = self.ctx(h.c2, h.c1);
         let lit = if h.lit && cost == 0.0 { self.p.literal } else { 0.0 };
-        let s = h.score + cost + self.p.alpha * self.lm(&c, h.c1, w) + self.p.word + lit;
+        let cap = if self.caps.get(h.start as usize) == Some(&true) && self.user.name(self.m, w).starts_with(char::is_uppercase) { self.p.cap_name } else { 0.0 };
+        let s = h.score + cost + self.p.alpha * self.lm(&c, h.c1, w) + self.p.word + lit + cap;
         let lang = self.lang();
         // Με το NEW, το `hist` δείχνει ακόμα στην προηγούμενη λέξη· η εγγραφή γίνεται αν επιζήσει.
         Hyp { score: s, f: self.p.alpha * self.m.best(&self.m.nodes[0], &lang), node: 0, c2: h.c1, c1: w, hist: h.hist | NEW, start: h.start, from: h.start, pend: NONE, a: 26, b: 26, lit: true }
@@ -744,6 +761,7 @@ impl<'m> Decoder<'m> {
     pub fn backspace(&mut self) {
         if self.touches.pop().is_some() {
             self.marks.pop();
+            self.caps.pop();
             self.beams.pop();
             self.ctx.clear();
         }
@@ -827,6 +845,7 @@ impl<'m> Decoder<'m> {
         self.kept = None;
         self.touches.drain(..ws[n].touches.0);
         self.marks.drain(..ws[n].touches.0);
+        self.caps.drain(..ws[n].touches.0);
         self.replay();
     }
 
@@ -860,8 +879,8 @@ impl<'m> Decoder<'m> {
         let raw = self.raw_form();
         let mut out = vec![];
         let spaced = b < self.touches.len();
-        // Μετά το space δείχνουμε το ωμό κείμενο μόνο αν άλλαξαν γράμματα, όχι απλώς τόνοι.
-        if !raw.is_empty() && raw != last.to_lowercase() && (!spaced || keys(&raw) != keys(&last)) {
+        // Μετά το space δείχνουμε το ωμό κείμενο μόνο αν άλλαξαν γράμματα, όχι απλώς τόνοι ή κεφαλαία.
+        if !raw.is_empty() && raw != last && (!spaced || keys(&raw) != keys(&last)) {
             out.push(chip('r', &raw, &head));
         }
         if spaced {
@@ -954,10 +973,7 @@ impl<'m> Decoder<'m> {
     }
 
     fn name(&self, w: u32) -> String {
-        match (w as usize).checked_sub(self.m.words.len()) {
-            Some(i) => self.user.words[i].clone(),
-            None => self.m.words[w as usize].clone(),
-        }
+        self.user.name(self.m, w).to_string()
     }
 
     pub fn text(&mut self) -> String {

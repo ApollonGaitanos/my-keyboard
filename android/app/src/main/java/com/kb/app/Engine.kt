@@ -71,7 +71,7 @@ object Engine {
 
     fun learned(): List<String> =
         if (!ready) emptyList()
-        else saveUser().lineSequence().map { it.split(' ') }.filter { it.size >= 3 && it[0] == "w" && it[2].toFloat() >= 3f }.map { it[1] }.sorted().toList()
+        else saveUser().lineSequence().map { it.split(' ') }.filter { it.size >= 3 && (it[0] == "w" || it[0] == "f") && it[2].toFloat() >= 3f }.map { it[1] }.sorted().toList()
 
     @JvmStatic private external fun load(path: String, user: String): Boolean
     @JvmStatic private external fun loadUser()
@@ -83,7 +83,8 @@ object Engine {
      * από τα πλήκτρα που είχαν πατηθεί το [raw], και το [refused] έσβησε μαζί με τον τόνο του.
      */
     @JvmStatic external fun keep(seen: String, raw: String, refused: String)
-    @JvmStatic external fun touch(x: Float, y: Float)
+    /** Το [capital] λέει ότι ο χρήστης άρχισε εδώ λέξη με κεφαλαίο επίτηδες: μάλλον γράφει όνομα. */
+    @JvmStatic external fun touch(x: Float, y: Float, capital: Boolean)
     @JvmStatic external fun accent(c: String)
     @JvmStatic external fun backspace()
     @JvmStatic external fun freeze(n: Int)

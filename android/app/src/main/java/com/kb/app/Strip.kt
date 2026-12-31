@@ -32,7 +32,7 @@ class Strip {
         last = list
         val best = list.find { it.kind == 'b' }
         if (best != null) {
-            slots[0].set(list.find { it.kind == 'r' } ?: Chip('r', best.label, best.full), now, false)
+            slots[0].set(list.find { it.kind == 'r' } ?: Chip('r', best.label, best.full, best.plain), now, false)
             slots[1].set(best, now, false)
             wait = 420
         } else if (list.isEmpty()) {

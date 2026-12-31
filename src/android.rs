@@ -69,8 +69,8 @@ pub extern "system" fn Java_com_kb_app_Engine_keep(mut env: JNIEnv, _: JClass, s
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_kb_app_Engine_touch(_: JNIEnv, _: JClass, x: jfloat, y: jfloat) {
-    dec().touch(x, y)
+pub extern "system" fn Java_com_kb_app_Engine_touch(_: JNIEnv, _: JClass, x: jfloat, y: jfloat, capital: jboolean) {
+    if capital != 0 { dec().capital(x, y) } else { dec().touch(x, y) }
 }
 
 #[no_mangle]
