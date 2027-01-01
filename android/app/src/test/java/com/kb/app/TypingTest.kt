@@ -137,13 +137,168 @@ class TypingTest {
 
     @Test fun missedSpaceIsFixed() {
         type("καλημεραβτιβκανεισ")
-        assertEquals("καλημέρα τι κάνεις", text())
+        assertEquals("καλημεραβτιβκανεισ", text())
+        type(" ")
+        assertEquals("καλημέρα τι κάνεις ", text())
         shot("light")
     }
 
+    /** Όσο γράφεται η λέξη, στην οθόνη είναι ακριβώς ό,τι πατήθηκε. Διορθώνεται με το κενό ή τη στίξη. */
+    @Test fun wordChangesOnlyWhenItEnds() {
+        var t = ""
+        for (c in "καλημεραβτιβκανεισ") { type("$c"); t += c; assertEquals(t, text()) }
+        pause(2000)
+        assertEquals(t, text())
+        assertTrue("η μπάρα λέει τι θα μπει: ${strip()}", "καλημέρα τι κάνεις" in strip())
+        type(" ")
+        assertEquals("καλημέρα τι κάνεις ", text())
+        // Ούτε οι προηγούμενες λέξεις αλλάζουν όσο γράφεται η επόμενη.
+        t = text()
+        for (c in "σημερσ") { type("$c"); t += c; assertEquals(t, text()) }
+        key(7.5f, 3)
+        assertEquals("καλημέρα τι κάνεις σήμερα. ", text())
+        open()
+        type("καλημερα")
+        key(3f - .4f, 3)
+        assertEquals("καλημέρα, ", text())
+        // Η λέξη συνεχίζεται: μένει όπως είναι.
+        open()
+        type("καλημερα")
+        s.symbol("2")
+        assertEquals("καλημερα2", text())
+        s.switchLanguage()
+        open()
+        type("teh")
+        s.symbol("@")
+        assertEquals("teh@", text())
+        s.switchLanguage()
+        // Το κόμμα διόρθωσε τη λέξη, αλλά με κράτημα έγινε απόστροφος.
+        open()
+        type("σημερσ")
+        s.symbol(",")
+        assertEquals("σήμερα, ", text())
+        s.replaceSymbol("'")
+        assertEquals("σημερσ'", text())
+        // Νέα γραμμή: η λέξη τελείωσε.
+        open()
+        type("σημερσ")
+        key(9.2f, 3)
+        assertEquals("σήμερα", text().trim())
+        // Αποστολή: κανείς δεν βλέπει τι άλλαξε, οπότε μπαίνουν μόνο τόνοι.
+        ime = android.view.inputmethod.EditorInfo.IME_ACTION_SEND
+        open(InputType.TYPE_CLASS_TEXT)
+        type("τα λεμε")
+        key(9.2f, 3)
+        assertEquals("τα λέμε", text())
+        open(InputType.TYPE_CLASS_TEXT)
+        type("σημερσ")
+        key(9.2f, 3)
+        assertEquals("σημερσ", text())
+        ime = 0
+        // Όσα έφυγαν χωρίς κενό στο τέλος δεν μαθαίνονται χωρίς τόνο.
+        repeat(5) { open(); type("καλημερα"); s.onFinishInput() }
+        assertEquals(emptyList<String>(), Engine.learned())
+    }
+
+    /** Το κενό που ήταν αρχή σε σύρσιμο ή κράτημα αναιρείται, χωρίς να πειράξει όσα γράφτηκαν. */
+    @Test fun undoneSpaceLeavesTheWordAlone() {
+        val y = top + 3.5f * rh
+        for (wait in listOf(0L, 2000L)) {
+            open()
+            type("ειδα τη μαρια")
+            pause(wait)
+            send(MotionEvent.ACTION_DOWN, 5 * u, y); pause(400)
+            send(MotionEvent.ACTION_UP, 5 * u, y); pause(gap)
+            assertEquals("είδα τη μαρια", text())
+            type(" ")
+            assertEquals("είδα τη Μαρία ", text())
+            // Η αλλαγή γλώσσας τελειώνει τη λέξη.
+            open()
+            type("ειδα τη μαρια")
+            pause(wait)
+            send(MotionEvent.ACTION_DOWN, 4 * u, y); send(MotionEvent.ACTION_MOVE, 5.5f * u, y); send(MotionEvent.ACTION_UP, 5.5f * u, y)
+            assertEquals("είδα τη Μαρία", text())
+            s.switchLanguage()
+            // Κράτημα και σύρσιμο: ο κέρσορας φεύγει, η λέξη μένει όπως γράφτηκε.
+            open()
+            type("ειδα τη μαρια")
+            send(MotionEvent.ACTION_DOWN, 5 * u, y); pause(400)
+            send(MotionEvent.ACTION_MOVE, 4 * u, y); send(MotionEvent.ACTION_UP, 4 * u, y)
+            assertEquals("είδα τη μαρια", text())
+        }
+    }
+
+    /** Η δεξιά άκρη του «;» μετρά και για «ς», αλλά ένα ερωτηματικό δεν χάνεται. */
+    @Test fun questionMarkAtItsEdge() {
+        for (x in listOf(.5f, .85f, .95f)) {
+            for (t in listOf("τι κανεισ", "τι κανεισ ")) {
+                open()
+                type(t)
+                key(x, 0)
+                type(" ")
+                assertEquals("$x", "τι κάνεις; ", text())
+                type("ναι")
+                assertEquals("τι κάνεις; ναι", text())
+            }
+        }
+        open()
+        type("τι κανει")
+        key(.95f, 0)
+        type(" ")
+        assertEquals("τι κάνεις ", text())
+        open()
+        type("τι κανεισ")
+        key(.9f, 0)
+        key(9.2f, 3)
+        assertEquals("τι κάνεις;", text().trim())
+    }
+
+    /** Τυχαίο γράψιμο με «β» για κενά, σβησίματα, παύσεις και κενά που αναιρούνται: κάθε γράμμα μπαίνει στο τέλος και τίποτα άλλο δεν αλλάζει. */
+    @Test fun lettersOnlyEverAppend() {
+        val r = java.util.Random(11)
+        gap = 5
+        val greek = "καλημερα τι κανεισ αλλα πωσ ειναι σημερσ ναιιιι ελλαδα βραδυ σκρολαρω μαρια η ο θα ερθω στο σπιτι".split(' ')
+        val english = "teh hello dont well london brzk i you tomorow have been very good see im".split(' ')
+        for (round in 0 until 40) {
+            val undo = round % 4 == 0
+            Prefs(s).set(Prefs.UNDO, undo)
+            if (v.greek != (round % 3 > 0)) s.switchLanguage()
+            open(if (round % 2 == 0) sentences else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE)
+            val log = StringBuilder()
+            fun check(what: String, want: String) {
+                log.append(what)
+                assertEquals("γύρος $round: $log", want, text())
+                assertEquals("κέρσορας: $log", want.length, e.selectionEnd)
+            }
+            fun letter(c: Char) {
+                val old = text()
+                val up = v.shift > 0
+                type("$c")
+                check("$c", old + if (up) c.uppercaseChar() else c)
+            }
+            repeat(10) {
+                for (c in (if (v.greek) greek else english).random(r)) letter(c)
+                when (r.nextInt(8)) {
+                    0, 1, 2 -> { type(" "); log.append(' ') }
+                    3, 4 -> letter(if (v.greek) 'β' else 'b')
+                    5 -> { key(7.5f, 3); log.append('.') }
+                    6 -> { val old = text(); val y = top + 3.5f * rh; send(MotionEvent.ACTION_DOWN, 5 * u, y); pause(350L + r.nextInt(2) * 1500); send(MotionEvent.ACTION_UP, 5 * u, y); pause(gap); check("[κενό]", old) }
+                    7 -> { pause(2000); log.append('|') }
+                }
+                if (r.nextInt(3) == 0) repeat(1 + r.nextInt(6)) {
+                    val old = text()
+                    back()
+                    if (undo && old.endsWith(" ")) log.append("<") else check("<", old.dropLast(1))
+                }
+            }
+        }
+    }
+
+    private fun List<String>.random(r: java.util.Random) = this[r.nextInt(size)]
+
     @Test fun stretchedWordsStay() {
-        type("ελαααα τι κανεισ")
-        assertEquals("έλαααα τι κάνεις", text())
+        type("ελαααα τι κανεισ ")
+        assertEquals("έλαααα τι κάνεις ", text())
         open()
         type("ναιιιι")
         repeat(3) { key(9.2f, 2) }
@@ -155,9 +310,9 @@ class TypingTest {
     }
 
     @Test fun longMessageFreezesWithoutChangingText() {
-        type("δεν ξερω ακομα θα σου πω το βραδυ οταν γυρισω σπιτι και τα λεμε απο κοντα")
-        assertEquals("δεν ξέρω ακόμα θα σου πω το βράδυ όταν γυρίσω σπίτι και τα λέμε από κοντά", text())
-        repeat(6) { key(9.2f, 2) }
+        type("δεν ξερω ακομα θα σου πω το βραδυ οταν γυρισω σπιτι και τα λεμε απο κοντα ")
+        assertEquals("δεν ξέρω ακόμα θα σου πω το βράδυ όταν γυρίσω σπίτι και τα λέμε από κοντά ", text())
+        repeat(7) { key(9.2f, 2) }
         assertEquals("δεν ξέρω ακόμα θα σου πω το βράδυ όταν γυρίσω σπίτι και τα λέμε από", text().trim())
     }
 
@@ -249,7 +404,7 @@ class TypingTest {
         e.setSelection(0)
         s.onUpdateSelection(8, 8, 0, 0, 0, 8)
         type("ναι ")
-        assertEquals("ναι καλημέρα", text())
+        assertEquals("ναι καλημερα", text())
     }
 
     @Test fun slowAppDoesNotBreakTyping() {
@@ -257,8 +412,8 @@ class TypingTest {
         gap = 700
         type("καλημεραβτιβκανεισ")
         key(9.2f, 2)
-        type("ς ολα καλα")
-        assertEquals("καλημέρα τι κάνεις όλα καλά", text())
+        type("ς ολα καλα ")
+        assertEquals("καλημέρα τι κάνεις όλα καλά ", text())
     }
 
     @Test fun fieldInSameProcess() {
@@ -309,7 +464,7 @@ class TypingTest {
     @Test fun swipeDeletesWords() {
         type("καλημερα τι κανεις σημερα")
         swipeDelete(.5f, 1.1f)
-        assertEquals("κάνεις σήμερα", text().substring(e.selectionStart, e.selectionEnd))
+        assertEquals("κάνεις σημερα", text().substring(e.selectionStart, e.selectionEnd))
         lift()
         assertEquals("καλημέρα τι ", text())
         type("λες")
@@ -323,8 +478,8 @@ class TypingTest {
     }
 
     @Test fun deletingKeepsTheCorrection() {
-        type("καλημεραβτιβκανεισ")
-        for (n in 1..10) {
+        type("καλημεραβτιβκανεισ ")
+        for (n in 0..10) {
             key(9.2f, 2)
             assertEquals("καλημέρα τι κάνεις".dropLast(n), text())
         }
@@ -333,8 +488,16 @@ class TypingTest {
         s.switchLanguage()
         type("teh ")
         assertEquals("the ", text())
-        key(9.2f, 2); key(9.2f, 2)
-        assertEquals("the", text())
+        // Ξανά τα γράμματα που πάτησε, και μένουν.
+        back()
+        assertEquals("teh", text())
+        type(" ")
+        assertEquals("teh ", text())
+        open()
+        type("tehbqick ")
+        assertEquals("the quick ", text())
+        back()
+        assertEquals("tehbqick", text())
     }
 
     private fun back(n: Int = 1) = repeat(n) { key(9.2f, 2) }
@@ -351,8 +514,8 @@ class TypingTest {
         // Η διόρθωση μένει ένα πάτημα μακριά, στην μπάρα.
         pause(450)
         assertTrue("${strip()}", "the" in strip())
-        type(" qick")
-        assertEquals("teh quick", text())
+        type(" qick ")
+        assertEquals("teh quick ", text())
         // Χωρίς κενό στο τέλος, και με δεύτερο σβήσιμο στην ίδια λέξη.
         open()
         type("etv")
@@ -387,16 +550,25 @@ class TypingTest {
         type("teh ")
         back(2)
         type("h ")
-        assertEquals("the ", text())
+        assertEquals("teh ", text())
     }
 
     @Test fun accentsAfterFixingByHand() {
         // Ξέφυγε ένα γράμμα: ο τόνος μπαίνει μόνος του όπως πάντα.
         type("καλημρ")
         back()
-        type("ερα τι κανεισ")
-        assertEquals("καλημέρα τι κάνεις", text())
-        // Χωρίς να κοιτά την οθόνη, που έδειχνε ήδη ολόκληρη τη λέξη.
+        type("ερα τι κανεισ ")
+        assertEquals("καλημέρα τι κάνεις ", text())
+        // Ξέφυγε ένα «β» στο τέλος λέξης που το λεξικό δεν έχει, αλλά έχει άλλη που αρχίζει έτσι.
+        for (end in listOf(" ", ".")) {
+            open()
+            type("παπαδοπουλουβ")
+            back()
+            assertEquals("παπαδοπουλου", text())
+            if (end == ".") key(7.5f, 3) else type(end)
+            assertEquals("παπαδοπούλου", text().lowercase().dropLastWhile { !it.isLetter() })
+        }
+        // Με δεύτερο σβήσιμο.
         open()
         type("σημερσ")
         back(2)
@@ -404,14 +576,12 @@ class TypingTest {
         assertEquals("σήμερα ", text())
         // Η λέξη γράφεται με δύο τρόπους και έσβησε τον έναν: μπαίνει ο άλλος, και μένει.
         open()
-        type("αλλα")
-        val first = text()
-        back()
-        type("α")
-        val second = text()
+        type("αλλα ")
+        val first = text().trim()
+        back(2)
+        type("α ")
+        val second = text().trim()
         assertEquals(setOf("αλλά", "άλλα"), setOf(first, second))
-        type(" ")
-        assertEquals("$second ", text())
         back(2)
         type("α ")
         assertEquals("$second ", text())
@@ -422,9 +592,10 @@ class TypingTest {
         assertEquals("θα έρθω Σάββατο ναι", text())
         // Ό,τι έμεινε μετά το ⌫ δεν αλλάζει με το κενό.
         open()
-        type("αλλας")
-        val left = text().dropLast(1)
-        back()
+        type("αλλας ")
+        back(2)
+        val left = text()
+        assertEquals("άλλα", left)
         type(" ")
         assertEquals("$left ", text())
         // Κεφαλαία.
@@ -469,12 +640,12 @@ class TypingTest {
                 if (old.isEmpty() || !old.last().isLetter()) return@repeat
                 val c = (if (greek) "αειοσ" else "aeist")[r.nextInt(5)]
                 type("$c")
-                // Αν η οθόνη έδειχνε άλλα γράμματα από τα πλήκτρα, μπορεί να κερδίσουν τα πλήκτρα· οι προηγούμενες λέξεις ποτέ δεν αλλάζουν.
-                assertEquals(old.substringBeforeLast(' ', ""), text().substringBeforeLast(' ', ""))
-                val typed = text()
+                assertEquals(old + c, text())
                 type(" ")
-                assertEquals("$typed ", text())
-                assertTrue("$old + $c = $typed", letters(typed) == letters(old + c) || words.any { letters(typed.substringAfterLast(' ')).dropLast(1) in it })
+                val end = text().dropLast(1)
+                assertEquals(old.substringBeforeLast(' ', ""), end.substringBeforeLast(' ', ""))
+                // Αν η οθόνη έδειχνε άλλα γράμματα από τα πλήκτρα, μπορεί να κερδίσουν τα πλήκτρα.
+                assertTrue("$old + $c = $end", letters(end) == letters(old + c) || words.any { letters(end.substringAfterLast(' ')).dropLast(1) in it })
             }
         }
     }
@@ -727,9 +898,9 @@ class TypingTest {
         rh = minOf(1.45f * u, RuntimeEnvironment.getApplication().resources.displayMetrics.heightPixels * .085f) * 1.2f
         tap(1.5f * u, top + .4f * rh)
         top += .8f * rh
-        type("καλημερα")
+        type("καλημερα ")
         shot("numbers")
-        assertEquals("2καλημέρα", text())
+        assertEquals("2καλημέρα ", text())
         // Τα emoji ανοίγουν στο ίδιο ύψος, για να μη χοροπηδά η εφαρμογή.
         val h = v.measuredHeight
         v.page = KeyboardView.Do.EMOJI
@@ -948,8 +1119,8 @@ class TypingTest {
         assertEquals(saved, v.height)
         assertTrue(!v.resizing)
         rh *= Prefs(s).get(Prefs.SIZE) / 100f
-        type("καλημερα")
-        assertEquals("καλημέρα", text())
+        type("καλημερα ")
+        assertEquals("καλημέρα ", text())
         // Τα όρια δεν ξεπερνιούνται.
         KeyboardService.wantsResize = true
         open()
@@ -1360,7 +1531,7 @@ class TypingTest {
         val shown = strip()[2]
         type("ερα")
         // Χωρίς παύση η δεξιά θέση δείχνει ακόμα κάτι παλιό: το πάτημα δεν χαλά το κείμενο.
-        if (v.strip.at(2) == null) { tap(900f, top / 2); assertEquals("καλημέρα", text()) } else assertTrue(shown.isNotEmpty())
+        if (v.strip.at(2) == null) { tap(900f, top / 2); assertEquals("καλημερα", text()) } else assertTrue(shown.isNotEmpty())
         pause(400)
         chip(strip()[2])
         assertTrue(text(), text().endsWith(" ") && text().length > 6)
@@ -1368,8 +1539,8 @@ class TypingTest {
 
     @Test @Config(qualifiers = "w411dp-h891dp-night-420dpi") fun night() {
         s.switchLanguage()
-        type("see you tomorow")
+        type("see you tomorow ")
         shot("dark")
-        assertEquals("see you tomorrow", text())
+        assertEquals("see you tomorrow ", text())
     }
 }

@@ -323,6 +323,25 @@ fn hand_fixed_words_keep_their_letters() {
 }
 
 /// Ο τόνος που διάλεξε με κράτημα δεν χάνεται όταν σβήσει το γράμμα που ξέφυγε μετά.
+
+#[test]
+fn hand_fixed_words_get_their_accent() {
+    let m = model();
+    let mut d = Decoder::new(&m, Params::default(), true);
+    // (όσα έμειναν μετά το ⌫, τι είχε κοπεί, τι γίνονται με το κενό)
+    for (left, refused, end) in [
+        ("παπαδοπουλου", "", "Παπαδοπούλου"),
+        ("σημερα", "", "σήμερα"),
+        ("άλλα", "", "άλλα"),
+        ("αλλ", "αλλά", "αλλ"),
+        ("σκρολαρω", "", "σκρολάρω"),
+    ] {
+        d.begin("");
+        d.keep(left, left, refused);
+        assert_eq!(typed(&mut d, &format!("{left} ")), end);
+    }
+}
+
 #[test]
 fn chosen_accent_survives_backspace() {
     let m = model();

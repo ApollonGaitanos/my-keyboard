@@ -216,17 +216,27 @@ impl<'m> Decoder<'m> {
         self.kept.as_ref().map(|_| (0..self.touches.len()).find(|&i| self.key(i) == SPACE).unwrap_or(self.touches.len()))
     }
 
+    /// Αν ήρθε το κενό μετά από αυτήν.
+    fn kept_ended(&self) -> bool {
+        self.kept_end().is_some_and(|e| e < self.touches.len())
+    }
+
     /// Τα γράμματα μένουν όπως πατήθηκαν· μπαίνει μόνο ό,τι δεν πληκτρολογεί κανείς, ο τόνος και το κεφαλαίο ονόματος.
     fn kept_text(&self, k: &Kept, end: usize) -> String {
         let n = k.seen.len();
-        if end <= n {
+        let accent = k.seen.iter().any(|&c| bare(low(c)) != low(c));
+        if end < n || end == n && accent {
             return k.seen[..end].iter().collect();
         }
         let keys: Vec<u8> = (0..end).map(|i| self.key(i)).collect();
         let marks = &self.marks[..end];
         let seen = self.spelled(&keys, marks, &k.refused);
+        // Ό,τι έμεινε από λέξη που είχε τόνο και κόπηκε δεν ξαναπαίρνει στην τύχη.
+        if end == n && seen.word.is_none() && !k.refused.is_empty() {
+            return k.seen.iter().collect();
+        }
         let raw = [&k.raw[..], &keys[n..]].concat();
-        if !k.raw.is_empty() && raw != keys && marks[..n].iter().all(|m| m.is_none()) {
+        if end > n && !k.raw.is_empty() && raw != keys && marks[..n].iter().all(|m| m.is_none()) {
             let marks = [&vec![None; k.raw.len()], &marks[n..]].concat();
             let other = self.spelled(&raw, &marks, "");
             if other.score > seen.score + self.p.unseen {
@@ -270,8 +280,8 @@ impl<'m> Decoder<'m> {
             w.chars().collect()
         } else if !self.greek || marks.iter().any(|m| m.is_some()) {
             plain
-        } else if w.starts {
-            // Μισή λέξη: ο τόνος που ήδη φαίνεται δεν αναβοσβήνει.
+        } else if w.starts && !self.kept_ended() || seen.iter().any(|&c| bare(low(c)) != low(c)) {
+            // Μισή λέξη, ή άγνωστη που έχει ήδη τόνο: ο τόνος που φαίνεται μένει εκεί που είναι.
             seen.iter().map(|&c| low(c)).enumerate().filter(|x| bare(x.1) != x.1).for_each(|(i, c)| plain[i] = c);
             plain
         } else if stretched(keys) && end <= self.touches.len() && (0..end).map(|i| self.key(i)).eq(keys.iter().copied()) {
