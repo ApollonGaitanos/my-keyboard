@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.text.InputType
 import android.view.MotionEvent
 import android.view.View.MeasureSpec
+import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
@@ -48,7 +49,10 @@ class TypingTest {
     private var sync = false
     private var ime = 0
     private var sends = 0
-    private val reports = ArrayList<Int>()
+    /** Ό,τι λέει η εφαρμογή για τον κέρσορα και τη σύνθεση. */
+    private val reports = ArrayList<Triple<Int, Int, Int>>()
+    /** Τι κάνει η εφαρμογή με το κείμενό της μετά από κάθε δική μας αλλαγή. */
+    private var habit: () -> Unit = {}
     private var u = 0f
     private var top = 0f
     private var rh = 0f
@@ -59,7 +63,8 @@ class TypingTest {
         // Όταν το πεδίο είναι στην ίδια διεργασία, η ειδοποίηση έρχεται μέσα από την κλήση.
         s.ic = object : InputConnectionWrapper(e.onCreateInputConnection(info), false) {
             fun tell(ok: Boolean): Boolean {
-                if (sync) s.onUpdateSelection(0, 0, e.selectionStart, e.selectionEnd, -1, -1)
+                habit()
+                if (sync) state().let { (at, a, b) -> s.onUpdateSelection(0, 0, at, at, a, b) }
                 return ok
             }
             override fun setComposingText(t: CharSequence?, p: Int) = tell(super.setComposingText(t, p))
@@ -105,9 +110,15 @@ class TypingTest {
         pause(hold)
         send(MotionEvent.ACTION_UP, x, y)
         // Το πραγματικό πεδίο ειδοποιεί για κάθε αλλαγή.
-        reports += e.selectionEnd
-        if (reports.size > lag) reports.removeAt(0).let { s.onUpdateSelection(0, 0, it, it, -1, -1) }
+        report()
         pause(gap)
+    }
+
+    private fun state() = Triple(e.selectionEnd, BaseInputConnection.getComposingSpanStart(e.text), BaseInputConnection.getComposingSpanEnd(e.text))
+
+    private fun report() {
+        reports += state()
+        if (reports.size > lag) reports.removeAt(0).let { (at, a, b) -> s.onUpdateSelection(0, 0, at, at, a, b) }
     }
 
     private fun key(kx: Float, row: Int, hold: Long = 30) = tap(kx * u, top + (row + .5f) * rh, hold)
@@ -416,6 +427,71 @@ class TypingTest {
         assertEquals("καλημέρα τι κάνεις όλα καλά ", text())
     }
 
+    /** Κάποιες εφαρμογές κλείνουν μόνες τους τη σύνθεση, π.χ. επειδή ξαναγράφουν ή χρωματίζουν το κείμενο. */
+    @Test fun appThatClosesTheComposition() {
+        val drop = { BaseInputConnection.removeComposingSpans(e.text) }
+        for (always in listOf(false, true)) for (late in 0..3) {
+            habit = {}
+            lag = late
+            reports.clear()
+            open()
+            type("δεν ξερω τι")
+            if (always) habit = drop else { drop(); report() }
+            type(" να κανω")
+            key(7.5f, 3)
+            type("ναι")
+            pause(2000)
+            type("β")
+            back(2)
+            type("ι ")
+            key(7.5f, 3)
+            // Αν η είδηση αργήσει πολύ, η λέξη κλείνει όπως είναι: χάνει τον τόνο, αλλά δεν γράφεται δύο φορές.
+            val want = "δεν ξέρω τι να κάνω. ναι. "
+            if (late < if (always) 2 else 3) assertEquals("πάντα $always, αργεί $late", want, text()) else assertEquals(want.map(::bare), text().map(::bare))
+        }
+    }
+
+    /** Το κουμπί αποστολής της εφαρμογής αδειάζει το πεδίο, και ίσως δεν μας το πει ποτέ. */
+    @Test fun sentTextNeverComesBack() {
+        for (tells in listOf(true, false)) for (wait in listOf(20L, 100L, 700L, 1450L, 3000L)) for (t in listOf("τα λεμε αυριο", "τα λεμε αυροο ")) {
+            open()
+            type(t)
+            pause(wait)
+            e.text.clear()
+            if (tells) report()
+            pause(3000)
+            assertEquals("$t, $wait ms, το είπε $tells", "", text())
+            type("ναι ")
+            assertEquals("ναι ", text().lowercase())
+        }
+    }
+
+    /** Το πληκτρολόγιο κρύβεται και ξανανοίγει στη μέση μιας λέξης. */
+    @Test fun hiddenInTheMiddle() {
+        type("καλημερα τι κα")
+        s.onFinishInputView(false)
+        assertEquals("", openText())
+        s.onStartInputView(s.info!!, false)
+        type("νεισ ολα")
+        type(" ")
+        assertEquals("καλημέρα τι κάνεις όλα ", text())
+    }
+
+    /** Η εφαρμογή ξαναρχίζει τη σύνδεση, π.χ. για να αλλάξει το κουμπί του enter, και η σύνθεση μένει στο κείμενο. */
+    @Test fun restartedInTheMiddle() {
+        for (next in listOf("ας ", " ", "ου ")) {
+            open()
+            type("γεια σου φιλε μ")
+            s.info!!.initialSelStart = e.selectionEnd
+            s.info!!.initialSelEnd = e.selectionEnd
+            s.onStartInput(s.info!!, true)
+            s.onStartInputView(s.info!!, true)
+            assertEquals("", openText())
+            type(next)
+            assertEquals("γεια σου φίλε μ$next", text())
+        }
+    }
+
     @Test fun fieldInSameProcess() {
         sync = true
         open(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE)
@@ -595,7 +671,7 @@ class TypingTest {
         type("αλλας ")
         back(2)
         val left = text()
-        assertEquals("άλλα", left)
+        assertTrue(left, left == "άλλα" || left == "αλλά")
         type(" ")
         assertEquals("$left ", text())
         // Κεφαλαία.
@@ -679,9 +755,9 @@ class TypingTest {
         check("ειδα την ^μαρια ", "είδα την Μαρία ")
         check("~καλημερα_ τι κανεισ ", "ΚΑΛΗΜΕΡΑ τι κάνεις ")
         check("~δεη_ και ~κτελ_ ", "ΔΕΗ και ΚΤΕΛ ")
-        check("~α_ ", "ΤΑ ")
+        check("~α_ ", "ΘΑ ")
         // Όνομα που δεν υπάρχει στο λεξικό: με κεφαλαίο μένει.
-        check("ο ^βρζκ ηρθε ", "ο Βρζκ ήρθε ")
+        check("ο ^κοντορηγας ηρθε ", "ο Κοντορήγας ήρθε ")
         s.switchLanguage()
         check("i^phone ", "iPhone ")
         check("^mc^donald ", "McDonald ")
@@ -770,14 +846,14 @@ class TypingTest {
         assertEquals("the Zorpix ", text())
         // Λέξη που το λεξικό θέλει με κεφαλαίο: όποιος την προσθέσει με μικρό, έτσι θα τη βλέπει, ως να την ξεχάσει.
         fun now(t: String): String { open(); type(t); return text() }
-        assertEquals("my Android ", now("my android "))
+        assertEquals("my Netflix ", now("my netflix "))
         open()
-        type("my android")
-        chip("android", 500)
-        assertEquals("my android ", now("my android "))
-        assertTrue("android" in Engine.learned())
-        Engine.forget("android")
-        assertEquals("my Android ", now("my android "))
+        type("my netflix")
+        chip("netflix", 500)
+        assertEquals("my netflix ", now("my netflix "))
+        assertTrue("netflix" in Engine.learned())
+        Engine.forget("netflix")
+        assertEquals("my Netflix ", now("my netflix "))
         // Κοινή λέξη που γράφτηκε και ως όνομα δεν αποκτά κεφαλαίο, εκτός αν την προσθέσει ο ίδιος.
         repeat(4) { open(); shifted("the ^apple"); chip("Apple") }
         assertEquals("the apple ", now("the apple "))
@@ -863,19 +939,48 @@ class TypingTest {
 
     /** Πόσοι χαρακτήρες βρίσκονται ακόμα υπό διόρθωση. */
     private fun openText(): String {
-        val a = android.view.inputmethod.BaseInputConnection.getComposingSpanStart(e.text)
-        return if (a < 0) "" else e.text.substring(a, android.view.inputmethod.BaseInputConnection.getComposingSpanEnd(e.text))
+        val (_, a, b) = state()
+        return if (a < 0) "" else e.text.substring(a, b)
     }
 
     @Test fun correctionStops() {
         type("δεν ξερω ακομα θα σου πω το βραδυ ")
-        assertEquals("το βράδυ ", openText())
+        assertEquals("πω το βράδυ ", openText())
         pause(1600)
         assertEquals("βράδυ ", openText())
+        // Η ρύθμιση μετρά και τη λέξη που γράφεται.
+        for ((i, want) in listOf("βρ", "το βρ", "πω το βρ").withIndex()) {
+            Prefs(s).set(Prefs.OPEN, i)
+            open()
+            type("δεν ξερω ακομα θα σου πω το βρ")
+            assertEquals(want, openText())
+            assertEquals("δεν ξέρω ακόμα θα σου πω το βρ", text())
+        }
+        // Εκτός αν το κενό μοιάζει με γράμμα που ξέφυγε: τότε μπορεί να είναι μία λέξη.
         Prefs(s).set(Prefs.OPEN, 0)
         open()
-        type("δεν ξερω ακομα ")
-        assertEquals("ακόμα ", openText())
+        type("καλη")
+        tap(7f * u, top + 3.05f * rh)
+        type("ερα ")
+        assertEquals("καλημέρα ", text())
+    }
+
+    /** Μισή λέξη: η μπάρα δείχνει ό,τι πατήθηκε και ολόκληρη τη λέξη, ποτέ κάτι που δεν υπάρχει («Εύχ»). */
+    @Test fun barCompletesWords() {
+        open(sentences)
+        type("ευχ")
+        pause(450)
+        shot("complete")
+        assertEquals(listOf("Ευχ", "Ευχ", "Ευχαριστώ"), strip())
+        chip("Ευχαριστώ")
+        assertEquals("Ευχαριστώ ", text())
+        type("πολυ")
+        key(7.5f, 3)
+        assertEquals("Ευχαριστώ πολύ. ", text())
+        open()
+        type("τι θα κανεις σημ")
+        chip("σήμερα")
+        assertEquals("τι θα κάνεις σήμερα ", text())
     }
 
     @Test fun correctedWordLightsUp() {

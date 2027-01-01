@@ -84,6 +84,11 @@ pub extern "system" fn Java_com_kb_app_Engine_freeze(_: JNIEnv, _: JClass, n: ji
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_kb_app_Engine_doubtful(_: JNIEnv, _: JClass) -> jboolean {
+    dec().doubtful() as jboolean
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_kb_app_Engine_state(env: JNIEnv, _: JClass) -> jstring {
     give(&env, dec().state())
 }

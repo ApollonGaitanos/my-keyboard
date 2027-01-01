@@ -110,7 +110,7 @@ class Prefs(private val ctx: Context) {
         private fun percent(off: String) = { v: Int -> if (v == 0) off else "$v%" }
 
         val THEME = Choice("theme", "Φωτεινό ή σκούρο", listOf("Όπως το κινητό", "Φωτεινό", "Σκούρο"), listOf("Αυτόματο", "Φωτεινό", "Σκούρο"), 0)
-        val OPEN = Choice("open", "Πόσες λέξεις μπορεί να αλλάξει", listOf("Μόνο την τελευταία", "Τις 2 τελευταίες", "Τις 3 τελευταίες", "Τις 5 τελευταίες"), listOf("1", "2", "3", "5"), 1)
+        val OPEN = Choice("open", "Πόσες λέξεις μπορεί να αλλάξει", listOf("Μόνο αυτή που γράφω", "Τις 2 τελευταίες", "Τις 3 τελευταίες", "Τις 5 τελευταίες"), listOf("1", "2", "3", "5"), 2)
         val PASTE = Choice("paste", "Κουμπί επικόλλησης", listOf("Χωρίς κουμπί", "Αριστερά στην μπάρα", "Δεξιά στην μπάρα"), listOf("Χωρίς", "Αριστερά", "Δεξιά"), 2)
 
         /** Ύψος πλήκτρων σε % του κανονικού. Αλλάζει σέρνοντας το πληκτρολόγιο. */
@@ -154,6 +154,7 @@ class Prefs(private val ctx: Context) {
                 "Όταν το κρατάς" to listOf(HOLD),
             )),
         )
+        /** Μαζί με τη λέξη που γράφεται. */
         val OPEN_WORDS = listOf(1, 2, 3, 5)
 
         private val EARLY = listOf(THEME, PASTE).map { it.key } + listOf(SIZE, HOLD, HAPTIC, SOUND).flatMap { listOfNotNull(it.key, it.old?.first) } +

@@ -31,9 +31,11 @@ pub struct Params {
     /// Λέξη που ο χρήστης άρχισε επίτηδες με κεφαλαίο: πόσο πιο πιθανό είναι ένα όνομα του λεξικού, και ένα που δεν ξέρουμε.
     pub cap_name: f32,
     pub cap_new: f32,
+    /// Ως ποιο ύψος μέσα στο space, σε σειρές πλήκτρων, ένα άγγιγμα μπορεί να ήταν για το γράμμα από πάνω.
+    pub edge: f32,
     /// Προτίμηση σε αυτό που πράγματι πατήθηκε.
     pub literal: f32,
-    /// Πόσες τελειωμένες λέξεις μένουν ανοιχτές για διόρθωση (0 = όλες). Το εφαρμόζει όποιος καλεί τη μηχανή.
+    /// Πόσες λέξεις μπορούν να αλλάξουν, μαζί με αυτήν που γράφεται (0 = όλες). Το εφαρμόζει όποιος καλεί τη μηχανή.
     pub keep: usize,
     pub beam: usize,
     pub width: f32,
@@ -58,7 +60,8 @@ impl Default for Params {
             stretch: -5.0,
             unseen: 3.0,
             cap_name: 1.5,
-            cap_new: 3.0,
+            cap_new: 3.5,
+            edge: 0.2,
             literal: 1.5,
             keep: 0,
             beam: 250,
@@ -779,6 +782,10 @@ impl<'m> Decoder<'m> {
 
     /// Οι καλύτερες ερμηνείες όσων έχουν πατηθεί ως τώρα.
     pub fn best(&mut self, n: usize) -> Vec<Vec<Word>> {
+        self.scored(n).into_iter().map(|x| x.1).collect()
+    }
+
+    fn scored(&mut self, n: usize) -> Vec<(f32, Vec<Word>)> {
         let user = self.user.clone();
         let look = Look { m: self.m, u: &user };
         let t = self.touches.len() as u32;
@@ -810,8 +817,8 @@ impl<'m> Decoder<'m> {
             }
         }
         ends.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let mut out: Vec<Vec<Word>> = vec![];
-        for (_, hist, last) in ends {
+        let mut out: Vec<(f32, Vec<Word>)> = vec![];
+        for (score, hist, last) in ends {
             let mut ws: Vec<Word> = last.iter().map(|h| self.word(h)).collect();
             let mut i = hist;
             while i != 0 {
@@ -821,8 +828,8 @@ impl<'m> Decoder<'m> {
             }
             ws.reverse();
             self.cover(&mut ws);
-            if !out.iter().any(|o| o.iter().map(|w| &w.text).eq(ws.iter().map(|w| &w.text))) {
-                out.push(ws);
+            if !out.iter().any(|o| o.1.iter().map(|w| &w.text).eq(ws.iter().map(|w| &w.text))) {
+                out.push((score, ws));
                 if out.len() == n {
                     break;
                 }
@@ -831,15 +838,23 @@ impl<'m> Decoder<'m> {
         if let (Some(k), true) = (&self.kept, t > 0 && self.kept_end() == Some(t as usize)) {
             // Η διόρθωση μένει στην μπάρα, για όποιον τη θέλει.
             let text = self.kept_text(k, t as usize);
-            out.retain(|ws| ws.len() > 1 || ws.iter().any(|w| w.text != text));
+            out.retain(|(_, ws)| ws.len() > 1 || ws.iter().any(|w| w.text != text));
             let known = self.user.find(self.m, &text).is_some();
-            out.insert(0, vec![Word { text, touches: (0, t as usize), known }]);
+            let top = out.first().map_or(0.0, |x| x.0);
+            out.insert(0, (top, vec![Word { text, touches: (0, t as usize), known }]));
             out.truncate(n);
         }
         if out.is_empty() {
-            out.push(vec![Word { text: self.literal(0, t as usize), touches: (0, t as usize), known: false }]);
+            out.push((0.0, vec![Word { text: self.literal(0, t as usize), touches: (0, t as usize), known: false }]));
         }
         out
+    }
+
+    /// Αν το κενό που μόλις πατήθηκε μπορεί να ήταν γράμμα που ξέφυγε: έπεσε πολύ κοντά στα γράμματα, ή άφησε πίσω του κάτι που δεν είναι λέξη.
+    /// Τότε η λέξη ίσως δεν έχει τελειώσει («κα ημέρα»), και δεν πρέπει να κλειδώσει ακόμα.
+    pub fn doubtful(&mut self) -> bool {
+        let Some(&(x, y)) = self.touches.last() else { return false };
+        nearest(x, y) == SPACE && (y < (3.0 + self.p.edge) * ROW_H || self.best(1)[0].last().is_some_and(|w| !w.known))
     }
 
     /// Κλείνει οριστικά τις πρώτες `n` λέξεις, για να μη μεγαλώνει άπειρα η σύνθεση.
@@ -878,9 +893,9 @@ impl<'m> Decoder<'m> {
             let (c2, c1) = self.before;
             return self.predict(c2, c1, 3).iter().map(|w| chip('n', w, "")).collect();
         }
-        let all = self.shown(4);
+        let all = self.shown(5);
         let join = |w: &[Word]| w.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
-        let best = &all[0];
+        let best = &all[0].1;
         let (a, b) = self.raw_word();
         let cut = best.iter().position(|w| w.touches.1 > a).unwrap_or(best.len());
         let head = join(&best[..cut]);
@@ -903,19 +918,34 @@ impl<'m> Decoder<'m> {
             }
         } else {
             out.push(chip('b', &last, &head));
+            let mut more: Vec<(f32, Chip)> = vec![];
             // Ίδια γράμματα, άλλος τόνος: που/πού, άλλα/αλλά.
+            let id = |i: usize| best[..cut].len().checked_sub(i).map_or(if i == 1 { self.before.1 } else { self.before.0 }, |i| self.user.find(self.m, &best[i].text).unwrap_or(UNK_EL));
+            let c = self.context(id(2), id(1));
+            let lm = |w: &str| self.user.find(self.m, w).map_or(-20.0, |w| self.p.alpha * self.lm(&c, id(1), w));
             for w in self.siblings(&last) {
-                out.push(chip('a', &w, &head));
+                more.push((all[0].0 + lm(&w) - lm(&last), chip('a', &w, &head)));
             }
-            for ws in &all[1..] {
+            // Ολόκληρες λέξεις, όταν έχει αρχίσει να φαίνεται ποια είναι.
+            let begins: Vec<usize> = (cut..best.len()).filter(|&i| i == cut || i + 1 == best.len()).collect();
+            for i in begins.into_iter().filter(|_| b - a > 1) {
+                more.extend(self.complete(best[i].touches.0, 4).into_iter().map(|(s, w)| (s, chip('a', &w, &join(&best[..i])))));
+            }
+            for (s, ws) in &all[1..] {
                 let i = ws.iter().zip(best).take_while(|(a, b)| a.text == b.text).count().min(ws.len() - 1);
-                let label = join(&ws[i..]);
-                if !out.iter().any(|c: &Chip| c.label == label) {
-                    out.push(chip('a', &label, &join(&ws[..i])));
+                // Ό,τι δεν είναι λέξη δεν προτείνεται ποτέ· αυτό που πατήθηκε έχει δική του θέση.
+                if ws[i..].iter().all(|w| w.known) {
+                    more.push((*s, chip('a', &join(&ws[i..]), &join(&ws[..i]))));
+                }
+            }
+            more.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for (_, c) in more {
+                if !out.iter().any(|o| o.label == c.label) {
+                    out.push(c);
                 }
             }
         }
-        out.truncate(4);
+        out.truncate(5);
         out
     }
 
@@ -932,6 +962,62 @@ impl<'m> Decoder<'m> {
             }
             a = b + 1;
         }
+    }
+
+    /// Αν αυτά τα γράμματα είναι η αρχή κάποιας λέξης, ακόμα και με λάθος. Όσο γράφεται, ο τόνος δεν μαντεύεται: το «ευχα» θα γίνει «ευχαριστώ», όχι «ευχά».
+    fn half(&self, start: usize) -> bool {
+        let look = Look { m: self.m, u: &self.user };
+        self.beams.last().unwrap().iter().any(|h| h.start as usize == start && h.node != OOV && h.node != 0 && look.node(h.node).n > 0)
+    }
+
+    /// Οι κόμβοι από τους οποίους περνά μια λέξη πριν τελειώσει.
+    fn path(&self, w: u32) -> Vec<u32> {
+        let look = Look { m: self.m, u: &self.user };
+        let keys = word_keys(&self.name(w).to_lowercase());
+        let (mut at, mut all) = (vec![0], vec![]);
+        for k in &keys[..keys.len().saturating_sub(1)] {
+            at = at.iter().flat_map(|&n| look.kids(n)).filter(|&c| look.node(c).key == *k).collect();
+            all.extend(&at);
+        }
+        all
+    }
+
+    /// Ολόκληρες λέξεις που αρχίζουν με όσα έχουν πατηθεί, ακόμα και με κάποιο λάθος γράμμα. Μαζί και πόσο πιθανή είναι καθεμία.
+    fn complete(&self, start: usize, n: usize) -> Vec<(f32, String)> {
+        let look = Look { m: self.m, u: &self.user };
+        let lang = self.lang();
+        let mut hyps: Vec<&Hyp> = self.beams.last().unwrap().iter().filter(|h| h.pend == NONE && h.node != 0 && h.node != OOV && h.start as usize == start).collect();
+        hyps.sort_by(|a, b| b.f.total_cmp(&a.f));
+        hyps.truncate(12);
+        let mut out: Vec<(f32, u32)> = vec![];
+        // Όσες ακολουθούν συχνά την προηγούμενη λέξη, με τους κόμβους από όπου περνά η καθεμία. Ίδιες για όλες τις υποθέσεις με την ίδια προηγούμενη.
+        let mut after: HashMap<(u32, u32), Vec<(u32, Vec<u32>)>> = HashMap::new();
+        for h in hyps {
+            let c = self.context(h.c2, h.c1);
+            let next = after.entry((h.c2, h.c1)).or_insert_with(|| {
+                let ids = self.m.followers(&c).into_iter().chain(self.user.followers(h.c1)).filter(|&w| w >= FIRST_WORD && self.allowed(w));
+                ids.map(|w| (w, self.path(w))).collect()
+            });
+            let lit = if h.lit { self.p.literal } else { 0.0 };
+            let score = |w: u32| h.score + lit + self.p.alpha * self.lm(&c, h.c1, w);
+            // Πρώτα όσες ακολουθούν συχνά την προηγούμενη λέξη.
+            out.extend(next.iter().filter(|x| x.1.contains(&h.node)).map(|x| (score(x.0), x.0)));
+            // Μετά οι πιο συχνές κάτω από αυτόν τον κόμβο: ανοίγει πάντα ο πιο υποσχόμενος.
+            let top = |n: u32| self.m.best(look.node(n), &lang);
+            let mut open: Vec<(f32, u32)> = look.kids(h.node).map(|n| (top(n), n)).collect();
+            for _ in 0..60 {
+                let Some(i) = (0..open.len()).max_by(|&a, &b| open[a].0.total_cmp(&open[b].0)) else { break };
+                let (_, n) = open.swap_remove(i);
+                let nd = look.node(n);
+                out.extend((nd.words..nd.words + nd.nwords as u32).map(|i| look.word(i)).filter(|&w| self.allowed(w)).map(|w| (score(w), w)));
+                open.extend(look.kids(n).map(|n| (top(n), n)));
+            }
+        }
+        out.retain(|x| self.respects(start as u32, self.touches.len() as u32, x.1));
+        out.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut seen = vec![];
+        let words = out.into_iter().filter(|x| !seen.contains(&x.1) && { seen.push(x.1); true });
+        words.take(n).map(|(s, w)| (s, self.name(w))).collect()
     }
 
     fn siblings(&self, w: &str) -> Vec<String> {
@@ -954,12 +1040,12 @@ impl<'m> Decoder<'m> {
     }
 
     /// Ό,τι φαίνεται στο πεδίο. Το πρώτο γράμμα μιας λέξης μένει όπως πατήθηκε, μέχρι να έρθει κι άλλο.
-    fn shown(&mut self, n: usize) -> Vec<Vec<Word>> {
-        let mut all = self.best(n);
+    fn shown(&mut self, n: usize) -> Vec<(f32, Vec<Word>)> {
+        let mut all = self.scored(n);
         let (a, b) = self.raw_word();
         if b - a == 1 && b == self.touches.len() {
             let raw = self.literal(a, b);
-            if let Some(w) = all[0].last_mut() {
+            if let Some(w) = all[0].1.last_mut() {
                 if w.touches == (a, b) && crate::layout::word_keys(&w.text.to_lowercase()) != crate::layout::word_keys(&raw) {
                     w.text = raw;
                 }
@@ -972,7 +1058,7 @@ impl<'m> Decoder<'m> {
     pub fn state(&mut self) -> String {
         let mut s = String::new();
         if !self.touches.is_empty() {
-            for w in &self.shown(1)[0] {
+            for w in &self.shown(1)[0].1 {
                 s += &format!("w\t{}\t{}\t{}\n", w.text, w.touches.0, w.touches.1);
             }
         }
@@ -1010,7 +1096,7 @@ impl<'m> Decoder<'m> {
                 s.pop();
                 s.push('ς');
             }
-            if !drawn && self.greek && self.marks[a..b].iter().all(|m| m.is_none()) { self.m.guess_accent(&s) } else { s }
+            if !drawn && self.greek && self.marks[a..b].iter().all(|m| m.is_none()) && !(b == self.touches.len() && self.half(a)) { self.m.guess_accent(&s) } else { s }
         };
         Word { text, touches: (a, b), known }
     }

@@ -75,6 +75,23 @@ fn accent(c: char) -> char {
     ACCENTS.iter().find(|a| a.0 == c).map_or(c, |a| a.1)
 }
 
+/// Συλλαβές μιας ελληνικής λέξης, χωρίς τη συνίζηση.
+pub fn syllables(w: &str) -> usize {
+    let k: Vec<char> = w.chars().collect();
+    let v = |c: char| "αεηιουωάέήίόύώϊϋΐΰ".contains(c);
+    let (mut n, mut i) = (0, 0);
+    while i < k.len() {
+        if v(k[i]) {
+            n += 1;
+            if i + 1 < k.len() && matches!((k[i], k[i + 1]), ('α' | 'ε' | 'ο' | 'υ', 'ι' | 'ί') | ('α' | 'ε' | 'ο' | 'η', 'υ' | 'ύ')) {
+                i += 1;
+            }
+        }
+        i += 1;
+    }
+    n
+}
+
 impl Model {
     pub fn is_en(&self, w: u32) -> bool {
         self.en[w as usize]
@@ -114,9 +131,13 @@ impl Model {
     pub fn followers(&self, c: &Ctx) -> Vec<u32> {
         let mut v = self.tri[c.tri.0 as usize..c.tri.1 as usize].to_vec();
         let mut b = self.bi[c.bi.0 as usize..c.bi.1 as usize].to_vec();
-        // Τα πιο πιθανά έχουν τη μικρότερη τιμή στα 8 ψηλά bit.
-        b.sort_unstable();
-        b.truncate(20);
+        // Τα πιο πιθανά έχουν τη μικρότερη τιμή στα 8 ψηλά bit. Στην αρχή πρότασης είναι χιλιάδες.
+        for (x, n) in [(&mut v, 200), (&mut b, 60)] {
+            if x.len() > n {
+                x.select_nth_unstable(n);
+                x.truncate(n);
+            }
+        }
         v.append(&mut b);
         v.iter().map(|e| e & 0xff_ffff).collect()
     }
@@ -129,7 +150,8 @@ impl Model {
     /// (Σωτηροπουλος -> Σωτηρόπουλος).
     pub fn guess_accent(&self, w: &str) -> String {
         let k: Vec<char> = w.chars().collect();
-        if k.len() < 3 {
+        // Οι μονοσύλλαβες δεν παίρνουν τόνο: «ευχ», «μπρο».
+        if k.len() < 3 || syllables(w) < 2 {
             return w.into();
         }
         let mut best = 0;

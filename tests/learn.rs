@@ -43,24 +43,24 @@ fn languages_stay_apart() {
 fn learned_word_is_corrected_too_and_survives_save() {
     let m = model();
     let mut d = Decoder::new(&m, Params::default(), true);
-    d.learn("", "Αδριανή", ADDED);
+    d.learn("", "Μπρεζάνα", ADDED);
     d.user = Rc::new(User::load(&m, &d.user.save(&m)));
     d.begin("");
-    assert_eq!(typed(&mut d, "η αδριανβ ειναι"), "η Αδριανή είναι");
-    d.forget("αδριανή");
-    assert!(!d.text().contains("Αδριανή") || d.text().is_empty());
+    assert_eq!(typed(&mut d, "η μπρεζαμα ειναι"), "η Μπρεζάνα είναι");
+    d.forget("μπρεζάνα");
+    assert!(!d.text().contains("Μπρεζάνα") || d.text().is_empty());
 }
 
 #[test]
 fn habits_shift_choices() {
     let m = model();
     let mut d = Decoder::new(&m, Params::default(), true);
-    assert_eq!(typed(&mut d, "ηρθε ο ακη"), "ήρθε ο ακή");
+    assert_eq!(typed(&mut d, "ηρθε ο ζμπακη "), "ήρθε ο ζμπάκη");
     d.begin("");
     for _ in 0..4 {
-        d.learn("", "ήρθε ο άκη", TYPED);
+        d.learn("", "ήρθε ο ζμπακή", TYPED);
     }
-    assert_eq!(typed(&mut d, "ηρθε ο ακη"), "ήρθε ο άκη");
+    assert_eq!(typed(&mut d, "ηρθε ο ζμπακη"), "ήρθε ο ζμπακή");
 }
 
 #[test]
@@ -171,10 +171,10 @@ fn single_letters_never_vanish() {
 #[test]
 fn old_file_is_read() {
     let m = model();
-    let u = User::load(&m, "w Αδριανή 6\nw brzk 1\nn <s> Αδριανή 4\nn Αδριανή είναι 2.5\n");
+    let u = User::load(&m, "w Μπρεζάνα 6\nw brzk 1\nn <s> Μπρεζάνα 4\nn Μπρεζάνα είναι 2.5\n");
     let mut s: Vec<String> = u.save(&m).lines().map(Into::into).collect();
     s.sort();
-    assert_eq!(s, ["n <s> Αδριανή 4 0", "n Αδριανή είναι 2.5 0", "t 0", "w brzk 1 0", "w Αδριανή 6 0"]);
+    assert_eq!(s, ["n <s> Μπρεζάνα 4 0", "n Μπρεζάνα είναι 2.5 0", "t 0", "w brzk 1 0", "w Μπρεζάνα 6 0"]);
 }
 
 /// Όταν γεμίσει, ξεχνά πρώτα όσα γράφτηκαν λίγο και παλιά, και ποτέ λέξη του λεξικού.
@@ -371,34 +371,37 @@ fn capital_means_a_name() {
     let m = model();
     let mut d = Decoder::new(&m, Params::default(), true);
     d.begin("ήρθε ο ");
-    assert_ne!(typed(&mut d, "βρζκ"), "βρζκ");
+    assert_ne!(typed(&mut d, "κοντορηγας "), "κοντορήγας");
     d.begin("ήρθε ο ");
-    assert_eq!(named(&mut d, "βρζκ"), "βρζκ");
+    named(&mut d, "κοντορηγας");
+    d.touch(5.0, 3.5 * ROW_H);
+    assert_eq!(d.text(), "κοντορήγας");
     // Ένα λάθος σε γνωστό όνομα διορθώνεται όπως πριν.
     d.begin("ήρθε η ");
     assert_eq!(named(&mut d, "μσρια"), "Μαρία");
     // Η διόρθωση μετά από ⌫ δεν ξεχνά ότι ήταν όνομα.
     d.begin("ήρθε ο ");
-    named(&mut d, "βρζκα");
+    named(&mut d, "κοντορηγαςα");
     d.backspace();
-    assert_eq!(d.text(), "βρζκ");
+    d.touch(5.0, 3.5 * ROW_H);
+    assert_eq!(d.text(), "κοντορήγας");
 }
 
 #[test]
 fn chosen_case_is_kept_and_saved() {
     let m = model();
     let mut d = Decoder::new(&m, Params::default(), false);
-    assert_eq!(typed(&mut d, "my android "), "my Android");
-    d.learn("", "android", ADDED);
+    assert_eq!(typed(&mut d, "my netflix "), "my Netflix");
+    d.learn("", "netflix", ADDED);
     d.learn("", "Apple", ADDED);
     d.user = Rc::new(User::load(&m, &d.user.save(&m)));
     d.begin("");
-    assert_eq!(typed(&mut d, "my android "), "my android");
+    assert_eq!(typed(&mut d, "my netflix "), "my netflix");
     d.begin("");
     assert_eq!(typed(&mut d, "my apple "), "my Apple");
-    d.forget("android");
+    d.forget("netflix");
     d.begin("");
-    assert_eq!(typed(&mut d, "my android "), "my Android");
+    assert_eq!(typed(&mut d, "my netflix "), "my Netflix");
     // Κεφαλαίο που γράφτηκε ή διαλέχτηκε απλώς δεν αλλάζει κοινή λέξη.
     d.forget("apple");
     for _ in 0..5 {
@@ -406,4 +409,53 @@ fn chosen_case_is_kept_and_saved() {
     }
     d.begin("");
     assert_eq!(typed(&mut d, "my apple "), "my apple");
+}
+
+/// Η μπάρα δείχνει μόνο λέξεις που υπάρχουν, ή ακριβώς όσα πατήθηκαν.
+#[test]
+fn bar_never_invents_words() {
+    let m = model();
+    let mut d = Decoder::new(&m, Params::default(), true);
+    for w in ["ευχαριστω", "μονο", "λονδινο", "παπαδοπουλου", "καταλαβαινω", "χθεσινοβραδινος"] {
+        d.begin("");
+        for (i, k) in w.chars().enumerate() {
+            let (x, y) = CENTERS[char_key(k).unwrap() as usize];
+            d.touch(x, y);
+            let raw: String = w.chars().take(i + 1).collect();
+            for c in d.bar() {
+                let real = c.label.split(' ').all(|w| m.find(&w.to_lowercase()).is_some());
+                let as_typed = c.label.replace('ς', "σ") == raw.replace('ς', "σ");
+                assert!(real || as_typed || i + 1 == w.chars().count(), "{raw}: {c:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn bar_completes_words() {
+    let m = model();
+    let mut d = Decoder::new(&m, Params::default(), true);
+    for (before, s, want) in [("", "ευχ", "ευχαριστώ"), ("", "καλημ", "καλημέρα"), ("τι θα κάνεις ", "σημ", "σήμερα"), ("", "εθχα", "ευχαριστώ")] {
+        d.begin(before);
+        typed(&mut d, s);
+        let bar = d.bar();
+        let first = bar.iter().find(|c| c.kind == 'a').map(|c| c.label.to_lowercase());
+        assert_eq!(first.as_deref(), Some(want), "{bar:?}");
+    }
+    d.set_greek(false);
+    d.begin("");
+    typed(&mut d, "tomor");
+    assert!(d.bar().iter().any(|c| c.label == "tomorrow"), "{:?}", d.bar());
+}
+
+/// Σκουπίδια των υποτίτλων που έβγαιναν στην μπάρα, και λέξεις που πρέπει να υπάρχουν.
+#[test]
+fn dictionary_is_clean() {
+    let m = model();
+    for w in ["λόνο", "εύχ", "λλωστε", "φαίνετε", "ακουσέ", "τί", "μού", "γιά", "ανάπτυ", "χωρις", "did'nt"] {
+        assert!(m.find(w).is_none(), "{w}");
+    }
+    for w in ["μόνο", "ευχαριστώ", "άλλωστε", "τι", "πως", "πώς", "που", "πού", "βοήθησέ", "ομαδάρα", "ίντερνετ", "λάικ", "έφη", "άκη", "didn't", "iphone"] {
+        assert!(m.find(w).is_some(), "{w}");
+    }
 }

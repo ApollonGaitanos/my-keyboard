@@ -254,7 +254,12 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
         // Αν έπεσε στην οθόνη κλειδώματος, τον κωδικό τον γράφει το άλλο πληκτρολόγιο: κανείς δεν μένει κλειδωμένος έξω.
         // Από την πρώτη φορά, γιατί μετά τη δεύτερη το Android δεν το ξαναξεκινά για μισή ώρα.
         if (prefs.locked && prefs.crashes > 0) switchToNextInputMethod(false)
+        // Η σύνθεση μένει στο πεδίο και όταν η εφαρμογή ξαναρχίζει τη σύνδεση: αλλιώς το επόμενο γράμμα θα έπεφτε πάνω της.
+        currentInputConnection?.finishComposingText()
         clear()
+        lost = false
+        losses = 0
+        told = info.initialSelEnd
         cursor = info.initialSelEnd
         selected = info.initialSelStart != info.initialSelEnd
         sent.clear()
@@ -316,20 +321,27 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onFinishInputView(finishing: Boolean) {
+        // Όταν ξανανοίξει το πληκτρολόγιο, η μηχανή αρχίζει από την αρχή: η σύνθεση δεν μπορεί να μείνει ανοιχτή.
+        close()
         if (::stage.isInitialized) stage.reset()
         if (::view.isInitialized) view.resizing = false
         super.onFinishInputView(finishing)
     }
 
     override fun onFinishInput() {
-        // Η εφαρμογή κρατά ό,τι φαινόταν ήδη στην οθόνη.
-        if (typed.isNotEmpty()) {
-            currentInputConnection?.finishComposingText()
-            learn(tail, lesson(if (same()) words else done()), Engine.TYPED)
-        }
-        clear()
+        close()
         Engine.persist()
         super.onFinishInput()
+    }
+
+    /** Κλείνει τη σύνθεση χωρίς να αλλάξει τίποτα: η εφαρμογή κρατά ό,τι φαίνεται ήδη στην οθόνη. */
+    private fun close() {
+        currentInputConnection?.finishComposingText()
+        if (typed.isNotEmpty()) {
+            learn(tail, lesson(if (same()) words else done()), Engine.TYPED)
+            stale = true
+        }
+        clear()
     }
 
     override fun onUpdateSelection(oldStart: Int, oldEnd: Int, start: Int, end: Int, compStart: Int, compEnd: Int) {
@@ -340,18 +352,111 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
         val now = SystemClock.uptimeMillis()
         while (sent.isNotEmpty() && now - sent.first().second > 5000) sent.removeFirst()
         val i = sent.indexOfFirst { it.first == end }
-        if (selected || (end != cursor && i < 0)) return moved(end)
+        val same = end == told
+        told = end
+        if (selected || (end != cursor && i < 0)) {
+            // Ο κέρσορας δεν κουνήθηκε: η εφαρμογή λέει μόνο ότι άλλαξε η σύνθεση.
+            if (!selected && same) return
+            if (selected || compEnd >= 0 && compEnd != end || !twice()) moved(end)
+            return
+        }
         // Δική μας αλλαγή, ίσως με καθυστέρηση· οι νεότερες θα έρθουν μετά.
         repeat(i + 1) { sent.removeFirst() }
         if (end != cursor) {
             reported = end
             later.postDelayed(recheck, 2000)
+        } else if (sent.isEmpty() && shown.isNotEmpty() && compEnd < 0 && !lost) {
+            lost = true
+            losses++
         }
     }
+
+    /** Αν η εφαρμογή έκλεισε μόνη της τη σύνθεση: το επόμενο γράμμα θα έγραφε ξανά όλες τις ανοιχτές λέξεις. */
+    private var lost = false
+    private var losses = 0
+    /** Πότε πατήθηκε τελευταία φορά κάτι. */
+    private var touched = 0L
+
+    /**
+     * Πριν από κάθε πάτημα: είναι ακόμα στο πεδίο όσα νομίζουμε; Μια εφαρμογή μπορεί να κλείσει τη σύνθεση ή να αδειάσει το πεδίο
+     * (αποστολή μηνύματος) χωρίς να το πει, και τότε θα ξαναγράφονταν οι τελευταίες λέξεις. Στο συνεχόμενο γράψιμο δεν ρωτάμε.
+     */
+    private fun regain() {
+        val now = SystemClock.uptimeMillis()
+        val rested = now - touched > 300
+        touched = now
+        if (shown.isEmpty() || !rested) return
+        if (!intact()) gone()
+    }
+
+    /** Αν η σύνθεση έκλεισε, ό,τι γράψουμε θα έμπαινε δίπλα της αντί στη θέση της: φεύγει πρώτα με το χέρι. */
+    private fun loosen(ic: InputConnection) {
+        if (!lost || shown.isEmpty()) return
+        // Όποια εφαρμογή το κάνει συνέχεια, θα το κάνει και στο επόμενο γράμμα, ίσως πριν μας το πει.
+        lost = losses > 1
+        ic.finishComposingText()
+        edited(-shown.length)
+        ic.deleteSurroundingText(shown.length, 0)
+        shown = ""
+    }
+
+    /** Ξαναγράφει τη σύνθεση, και το [head] πριν από αυτή, στη θέση των [n] τελευταίων χαρακτήρων. */
+    private fun again(head: String, n: Int) {
+        val ic = currentInputConnection ?: return
+        ic.beginBatchEdit()
+        ic.finishComposingText()
+        edited(-head.length - shown.length)
+        ic.deleteSurroundingText(n, 0)
+        edited(head.length)
+        if (head.isNotEmpty()) ic.commitText(head, 1)
+        edited(shown.length)
+        ic.setComposingText(styled(shown), 1)
+        ic.endBatchEdit()
+    }
+
+    /** Πόσο μεγάλη ήταν η σύνθεση πριν από κάθε μία από τις τελευταίες αλλαγές μας. */
+    private val past = ArrayDeque<Int>()
+
+    private fun remember() {
+        if (shown.isNotEmpty()) past += shown.length
+        if (past.size > 10) past.removeFirst()
+    }
+
+    /** Αν το γράμμα πρόλαβε την είδηση ότι η σύνθεση έκλεισε, οι λέξεις γράφτηκαν δύο ή περισσότερες φορές: μένουν μία. */
+    private fun twice(): Boolean {
+        val want = tail + shown
+        // Κάθε αλλαγή που βρήκε τη σύνθεση κλειστή άφησε πίσω της ολόκληρη την προηγούμενη.
+        val extra = past.indices.flatMap { i -> past.drop(i).runningReduce(Int::plus) }.distinct()
+        val all = currentInputConnection?.getTextBeforeCursor(want.length + (extra.maxOrNull() ?: return false), 0)?.toString() ?: return false
+        for (n in extra.filter { want.length + it <= all.length }) {
+            val have = all.takeLast(want.length + n)
+            val k = have.commonPrefixWith(want).length
+            // Χωρίς κοινή αρχή δεν ξέρουμε από πού ξεκινά το αντίγραφο, εκτός αν εκεί αρχίζει και το πεδίο.
+            if (have.drop(k + n) != want.drop(k) || k == 0 && have.length < all.length) continue
+            losses += 2
+            lost = true
+            sent.clear()
+            val m = minOf(k, tail.length)
+            again(tail.drop(m), have.length - m)
+            return true
+        }
+        return false
+    }
+
+    private fun intact(): Boolean {
+        val s = currentInputConnection?.getTextBeforeCursor(shown.length, 0) ?: return true
+        // Οι σελίδες του web κρατούν το τελευταίο κενό σαν «αδιάσπαστο».
+        return s.toString().replace('\u00a0', ' ') == shown
+    }
+
+    /** Το κείμενο άλλαξε χωρίς εμάς. */
+    private fun gone() = moved(currentInputConnection?.getExtractedText(ExtractedTextRequest(), 0)?.let { it.startOffset + it.selectionEnd } ?: cursor)
 
     /** Οι θέσεις του κέρσορα που περιμένουμε να μας αναφέρει η εφαρμογή, με την ώρα τους. */
     private val sent = ArrayDeque<Pair<Int, Long>>()
     private var reported = 0
+    /** Η τελευταία θέση που μας είπε η εφαρμογή. */
+    private var told = -1
 
     /** Αν η τελευταία αναφορά δεν συμφωνεί μαζί μας και δεν ήρθε άλλη, ο κέρσορας όντως μετακινήθηκε. */
     private val recheck = Runnable { if (reported != cursor) moved(reported) }
@@ -386,6 +491,8 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
         caps.clear()
         words = emptyList()
         shown = ""
+        past.clear()
+        slack = 0
         keeping = false
     }
 
@@ -427,9 +534,14 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
     private val names get() = !plain && prefs.get(Prefs.CAPS) && asks(InputType.TYPE_TEXT_FLAG_CAP_WORDS)
 
     private fun put(s: String) {
+        remember()
+        val ic = currentInputConnection
+        ic?.beginBatchEdit()
+        ic?.let(::loosen)
         edited(s.length - shown.length)
         tail = (tail + s).takeLast(80)
-        currentInputConnection?.commitText(s, 1)
+        ic?.commitText(s, 1)
+        ic?.endBatchEdit()
     }
 
     private fun learn(before: String, s: String, weight: Float) {
@@ -512,9 +624,14 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
     private fun show() {
         val chips = parse()
         val s = display()
+        remember()
+        val ic = currentInputConnection
+        ic?.beginBatchEdit()
+        ic?.let(::loosen)
         edited(s.length - shown.length)
         shown = s
-        currentInputConnection?.setComposingText(styled(s), 1)
+        ic?.setComposingText(styled(s), 1)
+        ic?.endBatchEdit()
         if (names && view.shift != 2) view.shift = if (sentenceStart()) 1 else 0
         view.chips = if (names) dressed() else chips
         flashing++
@@ -524,24 +641,44 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
     /** Αν το δάχτυλο είναι ακόμα στο space: μπορεί να γίνει κράτημα ή σύρσιμο, και τότε το κενό αναιρείται. */
     private var pressing = false
 
-    /** Πόσες λέξεις έχουν τελειώσει και πόσες από αυτές μπορούν ακόμα να αλλάξουν. */
-    private val ended get() = if (typing) done().size else words.size
+    /** Πόσες λέξεις μπορούν να αλλάξουν, μαζί με αυτήν που γράφεται. */
     private val open get() = Prefs.OPEN_WORDS[prefs.get(Prefs.OPEN)]
+    /** Πόσες λέξεις έχουν τελειώσει και πόσες από αυτές μένουν ανοιχτές. */
+    private val ended get() = if (typing) done().size else words.size
+    private val free get() = if (typing) open - 1 + slack else open
+    /** Μία παραπάνω, όταν το κενό πριν από τη λέξη μοιάζει με λάθος πάτημα: «κα ημέρα» μπορεί να είναι μία λέξη. */
+    private var slack = 0
 
     private fun plan() {
         later.removeCallbacks(freeze)
         later.removeCallbacks(settle)
         if (pressing) return
-        if (ended > open) later.post(freeze) else if (words.size > 1) later.postDelayed(settle, 1500)
+        if (ended > free) later.post(freeze) else if (words.size > 1) later.postDelayed(settle, 1500)
     }
 
     /** Οι παλιές λέξεις κλειδώνουν· μόνο οι τελευταίες μπορούν ακόμα να αλλάξουν. */
-    private val freeze = Runnable { lock(ended - open) }
+    private val freeze = Runnable { lock(ended - free) }
 
     /** Σε μια παύση κλειδώνουν όλες εκτός από την τελευταία. */
-    private val settle = Runnable { lock(if (typing) ended else words.size - 1) }
+    private val settle = Runnable { if (intact()) lock(if (typing) ended else words.size - 1) else gone() }
 
-    private fun lock(n: Int) {
+    /** Αρχίζει νέα λέξη: κλείνουν όσες δεν χωρούν πια μαζί της, όπως φαίνονται, πριν προλάβει η μηχανή να αλλάξει γνώμη. */
+    private fun makeRoom() {
+        settled = shown
+        if (words.isEmpty()) return
+        slack = if (open == 1 && Engine.doubtful()) 1 else 0
+        val n = words.size - (open - 1) - slack
+        if (n < words.size) return lock(n, true)
+        val before = tail
+        val lesson = lesson(words)
+        put(shown)
+        clear()
+        learn(before, lesson, Engine.TYPED)
+        Engine.begin(tail)
+    }
+
+    /** Κλειδώνει τις πρώτες [n]. Αν έρχεται γράμμα ([more]), τις υπόλοιπες τις ξαναγράφει εκείνο. */
+    private fun lock(n: Int, more: Boolean = false) {
         if (n < 1 || n >= words.size) return
         val head = words.take(n).joinToString(" ") { cased(it) } + " "
         val drop = words[n].from
@@ -560,7 +697,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
         ic.beginBatchEdit()
         put(head)
         shown = ""
-        show()
+        if (more) parse() else show()
         ic.endBatchEdit()
         learn(before, lesson, Engine.TYPED)
     }
@@ -571,8 +708,8 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
     /** Κλείνει τη σύνθεση και προσθέτει κάτι στο τέλος. */
     private fun finish(extra: String = "", glue: Boolean = false, fix: Fix = Fix.ALL) {
         val before = tail
-        // Για τη μηχανή η λέξη τελειώνει μόνο με κενό· ως τότε δεν βάζει τόνο σε άγνωστη λέξη που πείραξε το ⌫.
-        if (typing && keeping) {
+        // Για τη μηχανή η λέξη τελειώνει μόνο με κενό· ως τότε δεν βάζει τόνο σε άγνωστη λέξη.
+        if (typing) {
             Engine.touch(5f, 3.5f * ROW, false)
             parse()
         }
@@ -586,6 +723,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun letter(x: Float, y: Float) {
+        regain()
         val space = y >= 3 * ROW
         pressing = space
         shifted = 0
@@ -617,21 +755,24 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
             return
         }
         autoSpace = false
+        val ic = currentInputConnection
+        ic?.beginBatchEdit()
+        if (!space && !typing) makeRoom()
         var name = false
         var c = if (space) ' ' else letterAt(greek, x, y)
         if (view.shift > 0 && !space) {
             val first = !typing
-            val cap = if (view.shift == 2) Cap.LOCKED else if (first && !names && opens(tail + shown)) Cap.AUTO else Cap.MEANT
+            val cap = if (view.shift == 2) Cap.LOCKED else if (first && !names && opens(tail + settled)) Cap.AUTO else Cap.MEANT
             caps[typed.length] = cap
             name = first && (cap == Cap.MEANT || cap == Cap.LOCKED && !shouting(typed.length))
             c = c.uppercaseChar()
             if (view.shift == 1) view.shift = 0
         }
         last = Last.TOUCH
-        if (!space && !typing) settled = shown
         typed.append(c)
         Engine.touch(x, y, name)
         show()
+        ic?.endBatchEdit()
         if (!space) stage.type(shown.takeLast(1), cursor - 1)
         follow()
     }
@@ -661,7 +802,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
         }
         val run = ++flashing
         for ((i, a) in intArrayOf(0x66, 0x4C, 0x32, 0x18, 0).withIndex()) later.postDelayed({
-            if (run == flashing && shown == s) {
+            if (run == flashing && shown == s && !lost && intact()) {
                 val t = styled(s)
                 if (a > 0) t.setSpan(BackgroundColorSpan(a shl 24 or (view.hitColor and 0xFFFFFF)), start.coerceAtLeast(0), s.trimEnd().length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 edited(0)
@@ -672,6 +813,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
 
     /** Ο χρήστης διάλεξε τονισμένο γράμμα με κράτημα. */
     override fun accent(s: String) {
+        regain()
         if (plain || !Engine.ready) {
             val upper = tail.lastOrNull()?.isUpperCase() == true
             backspace()
@@ -740,6 +882,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun undoLetter() {
+        regain()
         pressing = false
         when (last) {
             Last.TOUCH -> dropTouch()
@@ -785,6 +928,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun symbol(s: String) {
+        regain()
         forgetClip()
         sync()
         val spaced = shown.endsWith(" ") || (shown.isEmpty() && !autoSpace && tail.length > 1 && tail.endsWith(" ") && tail[tail.length - 2].isLetter())
@@ -818,6 +962,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
 
     /** Με κράτημα στην τελεία ή στο κόμμα, το σημείο που μπήκε αλλάζει σε άλλο. */
     override fun replaceSymbol(s: String) {
+        regain()
         val n = symbolLength.coerceAtMost(tail.length)
         edited(-n)
         tail = tail.dropLast(n)
@@ -834,6 +979,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun backspace() {
+        regain()
         autoSpace = false
         shifted = 0
         erased = ""
@@ -938,6 +1084,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun selectWords(n: Int) {
+        regain()
         val ic = currentInputConnection ?: return
         if (swipe == null) {
             if (typed.isNotEmpty()) {
@@ -978,6 +1125,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun enter() {
+        regain()
         question()
         if (autoSpace && typed.isEmpty() && tail.endsWith(" ")) {
             edited(-1)
@@ -1007,6 +1155,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun switchLanguage() {
+        regain()
         if (plain) {
             view.greek = !view.greek
             return
@@ -1020,12 +1169,14 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun moveCursor(steps: Int) {
+        regain()
         if (typed.isNotEmpty()) finish(fix = Fix.NONE)
         repeat(kotlin.math.abs(steps)) { sendDownUpKeyEvents(if (steps < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT) }
         stale = true
     }
 
     override fun pick(c: Chip, add: Boolean) {
+        regain()
         sync()
         val before = tail
         val head = c.full.dropLast(c.label.length)
@@ -1077,6 +1228,7 @@ open class KeyboardService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun paste() {
+        regain()
         val s = clipText()
         forgetClip()
         sync()

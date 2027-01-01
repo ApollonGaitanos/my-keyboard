@@ -88,6 +88,8 @@ object Engine {
     @JvmStatic external fun accent(c: String)
     @JvmStatic external fun backspace()
     @JvmStatic external fun freeze(n: Int)
+    /** Αν το τελευταίο κενό μπορεί να ήταν γράμμα που ξέφυγε, οπότε η λέξη πριν από αυτό ίσως συνεχίζεται. */
+    @JvmStatic external fun doubtful(): Boolean
     @JvmStatic external fun state(): String
     @JvmStatic external fun learn(before: String, text: String, weight: Float)
     @JvmStatic external fun forget(word: String)

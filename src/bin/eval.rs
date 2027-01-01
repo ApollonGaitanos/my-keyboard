@@ -125,12 +125,22 @@ fn load(split: &str, dir: &str) -> Vec<(&'static str, Vec<String>)> {
         s.lines().enumerate().filter(|(i, _)| i % 50 == 0 && i / 50 % 2 == m).step_by(8)
             .filter_map(|(_, l)| clean(&l.split('\t').nth(col)?.replace(" '", "'"))).take(400).collect()
     };
+    // Κουβέντες από υποτίτλους που δεν είναι στην εκπαίδευση, και οι προτάσεις του Tatoeba.
+    let talk = |f: &str, n: usize| -> Vec<String> {
+        let s = std::fs::read_to_string(format!("{dir}/{f}")).unwrap();
+        let all: Vec<String> = s.lines().filter_map(clean).filter(|l| l.split(' ').count() > 3).collect();
+        let step = (all.len() / n).max(1);
+        all.into_iter().skip(if split == "dev" { 0 } else { step / 2 }).step_by(step).take(n).collect()
+    };
     if split == "dev" {
-        vec![("λογοτεχνία ελ", gud("gud-train.conllu").into_iter().step_by(2).collect()), ("xnli ελ", xnli(3, 0)), ("xnli en", xnli(1, 0))]
+        vec![("υπότιτλοι ελ", talk("clean_el.txt", 600)), ("tatoeba ελ", talk("tatoeba_el.txt", 500)), ("υπότιτλοι en", talk("clean_en.txt", 400)), ("λογοτεχνία ελ", gud("gud-train.conllu").into_iter().step_by(2).collect()), ("xnli ελ", xnli(3, 0)), ("xnli en", xnli(1, 0))]
     } else {
         let chat = std::fs::read_to_string("data/test_chat.txt").unwrap();
         vec![
             ("συνομιλίες", chat.lines().map(str::to_lowercase).filter(|l| !mixed(l)).collect()),
+            ("υπότιτλοι ελ", talk("clean_el.txt", 600)),
+            ("tatoeba ελ", talk("tatoeba_el.txt", 500)),
+            ("υπότιτλοι en", talk("clean_en.txt", 400)),
             ("λογοτεχνία ελ", gud("gud-test.conllu")),
             ("xnli ελ", xnli(3, 1)),
             ("xnli en", xnli(1, 1)),
@@ -160,30 +170,34 @@ fn run(m: &Model, p: Option<&Params>, set: &[String], n: &Noise, reps: usize, ti
             let lower: String;
             let raw = p.is_none();
             let mut done = String::new();
-            let keep = p.map_or(0, |p| p.keep);
+            let live = p.map_or(0, |p| p.keep);
             let mut d = Decoder::new(m, p.cloned().unwrap_or_default(), greek);
             if raw {
                 lower = ts.iter().map(|t| key_char(nearest(t.0, t.1), greek)).collect();
             } else {
+                let mut ended = false;
                 for t in &ts {
-                    // Κλείδωμα παλιών λέξεων, όπως στην εφαρμογή.
-                    if keep > 0 && nearest(t.0, t.1) == SPACE {
+                    let space = nearest(t.0, t.1) == SPACE;
+                    // Κλείδωμα παλιών λέξεων, όπως στην εφαρμογή: μόλις αρχίσει νέα λέξη.
+                    if live > 0 && ended && !space {
                         let ws = d.best(1).remove(0);
-                        if ws.len() > keep {
-                            let n = ws.len() - keep;
-                            ws[..n].iter().for_each(|w| done += &(w.text.clone() + " "));
-                            d.freeze(n);
-                        }
+                        let n = (ws.len() + 1).saturating_sub(live + (live == 1 && d.doubtful()) as usize);
+                        ws[..n].iter().for_each(|w| done += &(w.text.clone() + " "));
+                        if n == ws.len() { d.begin(&done) } else { d.freeze(n) }
                     }
+                    ended = space;
                     let t0 = std::time::Instant::now();
                     d.touch(t.0, t.1);
                     if timing {
                         s.us.push(t0.elapsed().as_micros() as u32);
                     }
                 }
+                // Και η τελευταία λέξη κλείνει με κενό.
+                d.touch(5.0, 3.5 * ROW_H);
                 lower = (done.clone() + &d.text()).to_lowercase();
             }
-            let hyp: Vec<&str> = lower.split_whitespace().collect();
+            // «απ» και «απ'»: οι προτάσεις του τεστ έχουν χάσει την απόστροφο.
+            let hyp: Vec<&str> = lower.split_whitespace().map(|w| w.trim_end_matches('\'')).collect();
             let (a, b): (Vec<_>, Vec<_>) = (refs.iter().map(|w| plain(w)).collect(), hyp.iter().map(|w| plain(w)).collect());
             s.words += refs.len();
             s.exact += refs.len().saturating_sub(errors(&refs, &hyp));
@@ -198,12 +212,52 @@ fn run(m: &Model, p: Option<&Params>, set: &[String], n: &Noise, reps: usize, ti
     s
 }
 
+/// Με προσεκτικό γράψιμο: από ποιο γράμμα και μετά η μπάρα προτείνει ήδη ολόκληρη τη λέξη, και πόσα πατήματα γλιτώνει αυτό.
+fn offers(m: &Model, set: &[String]) -> (f32, f32) {
+    let (mut saved, mut all, mut hit, mut long) = (0, 0, 0, 0);
+    for (i, l) in set.iter().enumerate() {
+        let greek = l.chars().any(|c| !c.is_ascii());
+        let refs: Vec<&str> = l.split(' ').collect();
+        let mut r = Rng(i as u64 * 104729 + 7);
+        for (k, w) in refs.iter().enumerate() {
+            let mut d = Decoder::new(m, Params::default(), greek);
+            d.begin(&(refs[..k].join(" ") + " "));
+            let keys = word_keys(w);
+            all += keys.len() + 1;
+            if keys.len() < 5 {
+                continue;
+            }
+            long += 1;
+            for (j, &key) in keys.iter().enumerate() {
+                let c = CENTERS[key as usize];
+                d.touch(c.0 + 0.22 * r.n(), c.1 + 0.28 * r.n());
+                let alt = d.bar().into_iter().filter(|c| c.kind == 'a').map(|c| c.label.to_lowercase()).find(|l| !l.contains(' '));
+                if j > 0 && j + 2 < keys.len() && alt.as_deref() == Some(*w) {
+                    saved += keys.len() - j - 1;
+                    hit += 1;
+                    break;
+                }
+            }
+        }
+    }
+    (100.0 * hit as f32 / long.max(1) as f32, 100.0 * saved as f32 / all as f32)
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let m = Model::load(&std::fs::read(&a[1]).unwrap()).expect("άκυρο μοντέλο");
     let sets = load(&a[2], &a[3]);
     let mut p = Params::default();
     let mut quick = false;
+    if a.get(4).is_some_and(|x| x == "μπάρα") {
+        std::thread::scope(|sc| {
+            for (name, set) in &sets {
+                let m = &m;
+                sc.spawn(move || { let (h, s) = offers(m, &set[..set.len().min(150)]); println!("{name}: προτείνει έγκαιρα το {h:.0}% των λέξεων με 5+ γράμματα, γλιτώνει {s:.0}% των πατημάτων") });
+            }
+        });
+        return;
+    }
     for kv in &a[4..] {
         let (k, v) = kv.split_once('=').unwrap();
         let v: f32 = v.parse().unwrap();
@@ -235,7 +289,7 @@ fn main() {
         .collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let res = std::sync::Mutex::new(vec![Stat::default(); jobs.len()]);
-    let threads = if quick { 1 } else { std::thread::available_parallelism().map_or(4, |n| n.get()) };
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
     std::thread::scope(|sc| {
         for _ in 0..threads {
             sc.spawn(|| loop {
@@ -250,17 +304,17 @@ fn main() {
     let res = res.into_inner().unwrap();
     let pc = |a: usize, b: usize| 100.0 * a as f32 / b.max(1) as f32;
     if quick {
-        // Μία γραμμή για ρύθμιση παραμέτρων.
-        let mut t = String::new();
-        for (n, no) in NOISE.iter().enumerate() {
-            let (mut e, mut l, mut w, mut g, mut ss) = (0, 0, 0, 0, 0);
-            for (i, j) in jobs.iter().enumerate().filter(|(_, j)| j.1 == n) {
-                let _ = j;
-                e += res[i].exact; l += res[i].letters; w += res[i].words; g += res[i].gap; ss += res[i].sents;
+        // Μία γραμμή ανά ομάδα, για ρύθμιση παραμέτρων.
+        for (g, (name, _)) in sets.iter().enumerate() {
+            let mut t = String::new();
+            for (n, no) in NOISE.iter().enumerate() {
+                let r = &res[jobs.iter().position(|j| j.0 == g && j.1 == n).unwrap()];
+                t += &if no.special == Special::None { format!("  {:.2}/{:.2}", pc(r.exact, r.words), pc(r.letters, r.words)) } else { format!("  κενό {:.1}", pc(r.gap, r.sents)) };
             }
-            t += &if no.special == Special::None { format!(" {:.2}/{:.2}", pc(e, w), pc(l, w)) } else { format!(" gap {:.1}", pc(g, ss)) };
+            println!("{name:<16}{t}");
         }
-        println!("{:<34}{t}", a[4..].join(" "));
+        let all = |n: usize| jobs.iter().enumerate().filter(|(_, j)| j.1 == n).fold((0, 0), |a, (i, _)| (a.0 + res[i].exact, a.1 + res[i].words));
+        println!("ΟΛΑ {}", (0..4).map(|n| format!("  {:.2}", pc(all(n).0, all(n).1))).collect::<String>());
         return;
     }
     println!("% σωστές λέξεις με τόνους (σε παρένθεση: μόνο γράμματα)");
