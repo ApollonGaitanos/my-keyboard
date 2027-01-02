@@ -85,6 +85,13 @@ object Engine {
     @JvmStatic external fun keep(seen: String, raw: String, refused: String)
     /** Το [capital] λέει ότι ο χρήστης άρχισε εδώ λέξη με κεφαλαίο επίτηδες: μάλλον γράφει όνομα. */
     @JvmStatic external fun touch(x: Float, y: Float, capital: Boolean)
+    /**
+     * Γράψιμο με σύρσιμο: οι πιο πιθανές λέξεις για το ίχνος (x, y, x, y…), μετά από όσα είχε δώσει το [begin]. Μία σε κάθε γραμμή.
+     * Το [from] και το [to] λένε αν η λέξη αρχίζει και τελειώνει σε πέρασμα από το κενό ή από στίξη, χωρίς να σηκωθεί το δάχτυλο.
+     */
+    @JvmStatic external fun slide(path: FloatArray, from: Boolean, to: Boolean): String
+    /** Αν το δάχτυλο μόλις που άγγιξε το κενό και το ίχνος είναι μάλλον δύο λέξεις: το σημείο που τις χωρίζει, αλλιώς -1. */
+    @JvmStatic external fun cut(path: FloatArray, from: Boolean, to: Boolean): Int
     @JvmStatic external fun accent(c: String)
     @JvmStatic external fun backspace()
     @JvmStatic external fun freeze(n: Int)

@@ -127,6 +127,42 @@ class TypingTest {
         for (c in t) if (c == ' ') key(5f, 3) else center(c)!!.let { key(it.first, (it.second / ROW).toInt()) }
     }
 
+    /** Σύρσιμο από γράμμα σε γράμμα, με σημείο κάθε 10 ms. Το [stop] το αφήνει πριν σηκωθεί το δάχτυλο. */
+    private fun glide(w: String, speed: Float = .25f, stop: Boolean = false) {
+        val at = w.map { center(it)!!.let { (x, y) -> x * u to top + y / ROW * rh } }
+        send(MotionEvent.ACTION_DOWN, at[0].first, at[0].second)
+        for ((a, b) in at.zipWithNext()) {
+            val n = maxOf(1, (kotlin.math.hypot(b.first - a.first, b.second - a.second) / u / speed).toInt())
+            for (i in 1..n) { pause(10); send(MotionEvent.ACTION_MOVE, a.first + (b.first - a.first) * i / n, a.second + (b.second - a.second) * i / n) }
+        }
+        if (stop) return
+        pause(10)
+        send(MotionEvent.ACTION_UP, at.last().first, at.last().second)
+        report()
+        pause(gap)
+    }
+
+    /** Ολόκληρη φράση χωρίς να σηκωθεί το δάχτυλο: περνά και από το κενό και τη στίξη. Στο [each] λέει τι έχει γραφτεί κάθε φορά που φτάνει εκεί. */
+    private fun sweep(s: String, deep: Float = .5f, lift: Boolean = true, each: (Char) -> Unit = {}) {
+        val at = s.map { c ->
+            val (x, row) = when (c) { ' ' -> 5f to 3 + deep; '.' -> 7.75f to 3 + deep; ',' -> 2.6f to 3 + deep; ';' -> .4f to .5f; else -> center(c)!!.let { it.first to it.second / ROW } }
+            x * u to top + row * rh
+        }
+        send(MotionEvent.ACTION_DOWN, at[0].first, at[0].second)
+        for (i in 1 until at.size) {
+            val (a, b) = at[i - 1] to at[i]
+            val n = maxOf(1, (kotlin.math.hypot(b.first - a.first, b.second - a.second) / u / .25f).toInt())
+            for (t in 1..n) { pause(10); send(MotionEvent.ACTION_MOVE, a.first + (b.first - a.first) * t / n, a.second + (b.second - a.second) * t / n) }
+            report()
+            if (s[i] in " .,;") each(s[i])
+        }
+        if (!lift) return
+        pause(10)
+        send(MotionEvent.ACTION_UP, at.last().first, at.last().second)
+        report()
+        pause(gap)
+    }
+
     private fun strip() = v.strip.slots.map { it.chip?.label ?: "" }
 
     private fun chip(label: String, hold: Long = 30) {
@@ -755,7 +791,7 @@ class TypingTest {
         check("ειδα την ^μαρια ", "είδα την Μαρία ")
         check("~καλημερα_ τι κανεισ ", "ΚΑΛΗΜΕΡΑ τι κάνεις ")
         check("~δεη_ και ~κτελ_ ", "ΔΕΗ και ΚΤΕΛ ")
-        check("~α_ ", "ΘΑ ")
+        check("~α_ ", "Α ")
         // Όνομα που δεν υπάρχει στο λεξικό: με κεφαλαίο μένει.
         check("ο ^κοντορηγας ηρθε ", "ο Κοντορήγας ήρθε ")
         s.switchLanguage()
@@ -963,6 +999,223 @@ class TypingTest {
         tap(7f * u, top + 3.05f * rh)
         type("ερα ")
         assertEquals("καλημέρα ", text())
+    }
+
+    /** Ό,τι δείχνει η μπάρα στη μέση, αυτό γράφει το κενό. «Α» και «Ε» δεν γίνονται «Θα» και «Με». */
+    @Test fun middleSuggestionIsWhatSpaceWrites() {
+        for (w in "α ε ω αχ εεε ναι οχι λονο καλημερα ευχα χθεσινοβρα μπρεζανα".split(' ')) for (before in listOf("", "και μου λεει ")) {
+            open(sentences)
+            type(before)
+            val old = text()
+            type(w)
+            pause(450)
+            val mid = strip()[1]
+            type(" ")
+            assertEquals("$old$mid ", text())
+            if (w.length == 1) assertEquals(w, mid.lowercase())
+        }
+    }
+
+    @Test fun slidingWritesWords() {
+        open(sentences)
+        glide("καλημερα", stop = true)
+        shot("slide")
+        // Ως το σήκωμα φαίνεται μόνο το πρώτο γράμμα.
+        assertEquals("Κ", text())
+        send(MotionEvent.ACTION_UP, center('α')!!.first * u, top + center('α')!!.second / ROW * rh)
+        pause(600)
+        assertEquals("Καλημέρα ", text())
+        glide("τι"); glide("κανεισ")
+        assertEquals("Καλημέρα τι κάνεις ", text())
+        assertEquals("κάνεις", strip()[1])
+        assertTrue("${strip()}", strip().all { it.isNotEmpty() })
+        shot("slid")
+        // Το σημείο στίξης κολλάει στη λέξη, και μετά αρχίζει πρόταση.
+        key(7.5f, 3)
+        glide("σημερα")
+        assertEquals("Καλημέρα τι κάνεις. Σήμερα ", text())
+        // Το κενό από συνήθεια δεν μπαίνει δύο φορές, και μετά γράφουμε κανονικά.
+        type(" ")
+        type("δουλευω ")
+        assertEquals("Καλημέρα τι κάνεις. Σήμερα δουλεύω ", text())
+        // Η λέξη που γραφόταν με πατήματα κλείνει διορθωμένη.
+        type("σημερσ")
+        glide("ειναι")
+        assertEquals("Καλημέρα τι κάνεις. Σήμερα δουλεύω σήμερα είναι ", text())
+        key(9.2f, 3)
+        assertEquals("Καλημέρα τι κάνεις. Σήμερα δουλεύω σήμερα είναι", text().trimEnd('\n'))
+        s.switchLanguage()
+        open()
+        glide("as", .1f); glide("you"); glide("know")
+        assertEquals("as you know ", text())
+    }
+
+    @Test fun slidWordCanBeErasedOrSwapped() {
+        open()
+        glide("καλα"); glide("ειναι")
+        key(9.2f, 2)
+        assertEquals("καλά ", text())
+        // Το επόμενο ⌫ σβήνει έναν χαρακτήρα, όπως πάντα.
+        key(9.2f, 2)
+        assertEquals("καλά", text())
+        glide("ειναι")
+        assertEquals("καλά είναι ", text())
+        val other = strip()[2]
+        chip(other)
+        assertEquals("καλά $other ", text())
+        glide("τωρα")
+        assertEquals("καλά $other τώρα ", text())
+        // Σύρσιμο από το ⌫: μαρκάρει και τη λέξη που σβήστηκε στο πρώτο άγγιγμα.
+        val y = top + 2.5f * rh
+        send(MotionEvent.ACTION_DOWN, 9.2f * u, y); send(MotionEvent.ACTION_MOVE, 8.6f * u, y); send(MotionEvent.ACTION_UP, 8.6f * u, y)
+        assertEquals("καλά $other ", text())
+        // Μαθαίνονται όσες έμειναν, όχι όσες σβήστηκαν.
+        Engine.learn("", "ζμπάκη", Engine.ADDED)
+        repeat(3) { open(); glide("ζμπακη"); key(9.2f, 2) }
+        assertEquals("", text())
+    }
+
+    @Test fun slidingKeepsCapitals() {
+        open()
+        key(.7f, 2)
+        glide("μαρια")
+        assertEquals("Μαρία ", text())
+        key(.7f, 2)
+        glide("νερο")
+        assertEquals("Μαρία Νερό ", text())
+        assertTrue(strip().filter { it.isNotEmpty() }.all { it[0].isUpperCase() })
+        pause(500)
+        key(.7f, 2); key(.7f, 2)
+        glide("οχι")
+        assertEquals("Μαρία Νερό ΟΧΙ ", text())
+        key(.7f, 2)
+        glide("ναι")
+        assertEquals("Μαρία Νερό ΟΧΙ ναι ", text())
+    }
+
+    /** Τι δεν είναι σύρσιμο: πάτημα που γλίστρησε, κράτημα για τόνο, κωδικοί, κλειστή ρύθμιση. */
+    @Test fun tapsAreNotSlides() {
+        val (x, y) = center('κ')!!.let { it.first * u to top + it.second / ROW * rh }
+        fun slip(far: Float, ms: Long) { send(MotionEvent.ACTION_DOWN, x, y); pause(ms); send(MotionEvent.ACTION_MOVE, x - far * u, y); send(MotionEvent.ACTION_UP, x - far * u, y); report(); pause(gap) }
+        open()
+        slip(.6f, 90)
+        slip(1.2f, 20)
+        assertEquals("κκ", text())
+        open()
+        glide("το", 2f)
+        assertEquals("το ", text())
+        open()
+        send(MotionEvent.ACTION_DOWN, 1 * u, top + 1.5f * rh); pause(400)
+        send(MotionEvent.ACTION_MOVE, 1.3f * u, top + 1.2f * rh); send(MotionEvent.ACTION_UP, 1.3f * u, top + 1.2f * rh)
+        assertEquals("ά", text())
+        open(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        glide("as")
+        assertEquals("a", text())
+        Prefs(s).set(Prefs.SLIDE, false)
+        open()
+        glide("καλα", 1f)
+        assertEquals("κ", text())
+        Prefs(s).set(Prefs.SLIDE, true)
+        // Αργή αρχή: άνοιξαν οι επιλογές, αλλά το δάχτυλο έφυγε μακριά.
+        open()
+        val at = "αλλα".map { center(it)!! }
+        send(MotionEvent.ACTION_DOWN, at[0].first * u, top + 1.5f * rh); pause(350)
+        for (i in 1..30) { pause(10); send(MotionEvent.ACTION_MOVE, (1 + 8 * i / 30f) * u, top + 1.5f * rh) }
+        for (i in 1..30) { pause(10); send(MotionEvent.ACTION_MOVE, (9 - 8 * i / 30f) * u, top + 1.5f * rh) }
+        send(MotionEvent.ACTION_UP, 1 * u, top + 1.5f * rh); pause(gap)
+        assertEquals("αλλά ", text())
+    }
+
+    /** Χωρίς να σηκωθεί το δάχτυλο: κάθε λέξη γράφεται μόλις περάσει από το κενό ή τη στίξη, και μετά δεν αλλάζει. */
+    @Test fun slidingThroughSpaceAndPunctuation() {
+        open(sentences)
+        val seen = ArrayList<String>()
+        sweep("καλημερα τι κανεισ;σημερα ειναι ωραια,ναι.τωρα") { seen += text() }
+        assertEquals(listOf("Καλημέρα ", "Καλημέρα τι ", "Καλημέρα τι κάνεις; ", "Καλημέρα τι κάνεις; Σήμερα ", "Καλημέρα τι κάνεις; Σήμερα είναι ",
+            "Καλημέρα τι κάνεις; Σήμερα είναι ωραία, ", "Καλημέρα τι κάνεις; Σήμερα είναι ωραία, ναι. "), seen)
+        assertEquals("Καλημέρα τι κάνεις; Σήμερα είναι ωραία, ναι. Τώρα ", text())
+        assertEquals("Τώρα", strip()[1])
+        // Ένα ⌫ σβήνει μόνο την τελευταία.
+        key(9.2f, 2)
+        assertEquals("Καλημέρα τι κάνεις; Σήμερα είναι ωραία, ναι. ", text().trimEnd() + " ")
+        // Τελειώνει στο κενό ή στην τελεία: τίποτα παραπάνω στο σήκωμα, και το κενό από συνήθεια δεν διπλασιάζεται.
+        open()
+        sweep("ναι ")
+        type(" ")
+        assertEquals("ναι ", text())
+        sweep("ειναι.")
+        assertEquals("ναι είναι.", text().trimEnd())
+        // Πρώτα γράμματα με πατήματα, μετά σύρσιμο.
+        open()
+        type("σημερσ")
+        sweep("ειναι ωραια")
+        assertEquals("σήμερα είναι ωραία ", text())
+        s.switchLanguage()
+        open()
+        sweep("what do you think.hello") { seen += text() }
+        assertEquals("what do you think", seen.last().trimEnd('.', ' '))
+        assertTrue(text(), text().lowercase().endsWith(". hello "))
+    }
+
+    /** Τι δεν κλείνει λέξη: το δάχτυλο που ξεφεύγει λίγο στο κενό, το τρέμουλο στην άκρη του, και τα κλειδωμένα κεφαλαία σε κάθε λέξη. */
+    @Test fun slidingNearTheSpaceBar() {
+        open()
+        // Η λέξη αγγίζει λίγο το κενό κάτω από το «ν» και το «μ».
+        fun at(vararg p: Pair<Float, Float>) {
+            send(MotionEvent.ACTION_DOWN, p[0].first * u, top + p[0].second * rh)
+            for ((a, b) in p.toList().zipWithNext()) for (t in 1..10) { pause(10); send(MotionEvent.ACTION_MOVE, (a.first + (b.first - a.first) * t / 10) * u, top + (a.second + (b.second - a.second) * t / 10) * rh) }
+            send(MotionEvent.ACTION_UP, p.last().first * u, top + p.last().second * rh); report(); pause(gap)
+        }
+        at(8.5f to .5f, 8f to 3.15f, 5f to 2.5f, 1.5f to .5f)
+        assertEquals("όμως ", text())
+        // Δύο λέξεις που μόλις άγγιξαν το κενό ανάμεσά τους.
+        open()
+        sweep("καλημερα κοσμε", .15f)
+        assertEquals("καλημέρα κόσμε ", text())
+        // Τρέμουλο στην άκρη του κενού: μία λέξη, ένα κενό.
+        open()
+        val (x, y) = center('ν')!!.let { it.first to it.second / ROW }
+        at(x to y, 1f to 1.5f, 7.5f to .5f, 5f to 3.5f, 5f to 2.8f, 5f to 3.5f, 5.2f to 2.85f, 5f to 3.4f)
+        assertEquals("ναι ", text())
+        key(.7f, 2); pause(50); key(.7f, 2)
+        sweep("οχι τωρα")
+        assertEquals("ναι ΟΧΙ ΤΩΡΑ ", text())
+    }
+
+    /** Πολλές λέξεις χωρίς σήκωμα, ή πολλή ώρα πάνω στην ίδια: το ίχνος δεν γεμίζει. */
+    @Test fun longSlides() {
+        open()
+        sweep("ειναι " + "ναι ".repeat(60) + "τωρα", lift = true)
+        assertEquals("είναι " + "ναι ".repeat(60) + "τώρα ", text())
+        open()
+        send(MotionEvent.ACTION_DOWN, 8f * u, top + 1.5f * rh)
+        repeat(5000) { send(MotionEvent.ACTION_MOVE, (8f + .9f * (it % 2)) * u, top + 1.5f * rh) }
+        for (i in 1..20) { pause(10); send(MotionEvent.ACTION_MOVE, (8f - 7f * i / 20) * u, top + 1.5f * rh) }
+        send(MotionEvent.ACTION_UP, 1f * u, top + 1.5f * rh)
+        assertEquals(1, text().trim().split(' ').size)
+    }
+
+    /** Ό,τι κι αν κάνει η εφαρμογή με τη σύνθεση, κάθε λέξη γράφεται μία φορά. */
+    @Test fun slidingInDifficultApps() {
+        val drop = { BaseInputConnection.removeComposingSpans(e.text) }
+        for (always in listOf(false, true)) for ((now, late) in listOf(true to 0, false to 0, false to 1, false to 2, false to 3)) {
+            habit = if (always) drop else ({})
+            sync = now
+            lag = late
+            reports.clear()
+            open()
+            glide("καλα")
+            type("ειμαι")
+            glide("σπιτι")
+            glide("τωρα")
+            key(9.2f, 2)
+            pause(2000)
+            glide("αυριο")
+            key(7.5f, 3)
+            assertEquals("$always $now $late", "καλα ειμαι σπιτι αυριο. ", text().map(::bare).joinToString(""))
+            sweep("ναι τωρα.ειναι καλα")
+            assertEquals("$always $now $late", "καλα ειμαι σπιτι αυριο. ναι τωρα. ειναι καλα ", text().map(::bare).joinToString("").lowercase())
+        }
     }
 
     /** Μισή λέξη: η μπάρα δείχνει ό,τι πατήθηκε και ολόκληρη τη λέξη, ποτέ κάτι που δεν υπάρχει («Εύχ»). */

@@ -121,6 +121,7 @@ class Prefs(private val ctx: Context) {
 
         val RESIZE = Open("Ύψος πληκτρολογίου", "Σύρε το πάνω ή κάτω όσο θέλεις")
 
+        val SLIDE = Toggle("slide", "Γράψιμο με σύρσιμο", "Σύρε το δάχτυλο από γράμμα σε γράμμα. Η λέξη γράφεται όταν το σηκώσεις ή όταν περάσεις από το κενό ή από σημείο στίξης, και συνεχίζεις με την επόμενη", true)
         val SPACE = Toggle("autospace", "Κενό μετά τα σημεία στίξης", "Βάζει μόνο του κενό μετά από . , ! ? : ;", true)
         val DOT = Toggle("dot", "Διπλό κενό για τελεία", "", true)
         val CAPS = Toggle("caps", "Αυτόματα κεφαλαία", "Στην αρχή κάθε πρότασης", true)
@@ -139,8 +140,9 @@ class Prefs(private val ctx: Context) {
         val UPDATE = Toggle("update", "Αυτόματες ενημερώσεις", "Μία φορά τη μέρα, με Wi-Fi, όταν δεν χρησιμοποιείς το κινητό", true)
 
         val PAGES = listOf(
-            Section("Γράψιμο", "Διόρθωση, στίξη και επικόλληση", R.drawable.ic_spellcheck, listOf(
+            Section("Γράψιμο", "Διόρθωση, σύρσιμο, στίξη και επικόλληση", R.drawable.ic_spellcheck, listOf(
                 "Διόρθωση" to listOf(OPEN, UNDO, LEARN),
+                "Σύρσιμο" to listOf(SLIDE),
                 "Στίξη και κεφαλαία" to listOf(SPACE, DOT, CAPS),
                 "Επικόλληση" to listOf(CLIP, PASTE),
             )),

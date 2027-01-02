@@ -16,6 +16,7 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -47,6 +48,13 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
         fun moveCursor(steps: Int)
         fun pick(c: Chip, add: Boolean)
         fun paste()
+        /** Αν εδώ γράφονται λέξεις με σύρσιμο. */
+        fun slides() = false
+        /**
+         * Το δάχτυλο πέρασε από όλα τα γράμματα μιας λέξης: x, y, x, y… στις μονάδες του [letter], που έχει ήδη γράψει το πρώτο.
+         * Με [from] η λέξη αρχίζει στο κενό ή σε στίξη, χωρίς να έχει σηκωθεί το δάχτυλο από την προηγούμενη, και με [to] τελειώνει εκεί.
+         */
+        fun slide(path: FloatArray, from: Boolean, to: Boolean) = Unit
     }
 
     enum class Do { LETTER, SPACE, TEXT, DEL, SHIFT, ENTER, SYMBOLS, MORE, LETTERS, NUMBERS, EMOJI, SEARCH }
@@ -177,6 +185,9 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
         var words = -1
         var held = false
         var moved = false
+        /** Γράφει λέξη με σύρσιμο, και αν έχει ήδη γράψει την πρώτη. */
+        var sliding = false
+        var wrote = false
         /** Αν το γράμμα πατήθηκε κεφαλαίο: το shift σβήνει αμέσως μετά. */
         var upper = false
         var timer: Runnable? = null
@@ -196,6 +207,20 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
     private val released = HashMap<Key, Long>()
     /** Το τελευταίο γράμμα που πατήθηκε κεφαλαίο, όσο σβήνει το φουσκάκι του. */
     private var upper: Key? = null
+
+    /** Το ίχνος του δαχτύλου που άγγιξε τελευταίο ένα γράμμα: θέσεις σε pixel, και η ώρα τους. */
+    private val trail = FloatArray(2 * 2048)
+    private val times = LongArray(2048)
+    private var spots = 0
+    /** Πού αρχίζει στο ίχνος η λέξη που γράφεται τώρα. */
+    private var begun = 0
+    private var slider: Finger? = null
+    /** Το κενό ή η στίξη όπου βρίσκεται το δάχτυλο στη μέση του συρσίματος: η λέξη πριν από αυτό έχει γραφτεί. */
+    private var rest: Key? = null
+    /** Αν μπήκε ήδη σημείο στίξης σε αυτό το πέρασμα. */
+    private var dotted = false
+    /** Αν φαίνεται στην οθόνη: όσο κρατά το σύρσιμο, και ώσπου να σβήσει η ουρά του. */
+    private var tracing = false
 
     init { apply(Prefs(ctx)) }
 
@@ -302,7 +327,7 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
         for (k in keys) {
             r.set(k.x * u + 2.5f * dp, (if (k.row < 0) chipBar else bar + k.row * rh) + 3.5f * dp, (k.x + k.w) * u - 2.5f * dp, bar + (k.row + k.h) * rh - 3.5f * dp)
             // Το χρώμα έρχεται αμέσως και φεύγει απαλά.
-            val on = if (fingers.any { it.key === k }) 1f else released[k]?.let { 1 - ease(it, 220f) } ?: 0f
+            val on = if (fingers.any { it.key === k && !it.sliding }) 1f else released[k]?.let { 1 - ease(it, 220f) } ?: 0f
             val fn = if (page == Do.NUMBERS) !k.label[0].isDigit() else k.act != Do.LETTER && k.act != Do.SPACE && !(k.act == Do.TEXT && k.row in 0..2)
             val lock = k.act == Do.SHIFT && shift == 2 && !search.on
             val base = if (fn) cFn else cKey
@@ -340,13 +365,43 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
         }
         if (bubbles) for (k in keys) if (k.act == Do.LETTER) {
             val f = fingers.find { it.key === k }
-            if (f != null && f.options.isNotEmpty()) continue
+            if (f != null && (f.options.isNotEmpty() || f.sliding)) continue
             val out = released[k]?.let { ease(it, 130f) } ?: 1f
             if (f != null) bubble(c, k, .8f + .2f * ease(f.at, 80f), 1f) else if (out < 1f) bubble(c, k, 1 - .1f * out, 1 - out)
         }
+        if (tracing) drawTrail(c)
         fingers.forEach { if (it.options.isNotEmpty()) popup(c, it) }
         if (resizing) drawResize(c)
         if (moving) postInvalidateOnAnimation() else released.clear()
+    }
+
+    /** Η γραμμή πίσω από το δάχτυλο, που λεπταίνει όσο παλιώνει. Χωρίς κινήσεις μένει ολόκληρη ώσπου να σηκωθεί. */
+    private fun drawTrail(c: Canvas) {
+        val now = if (drawingTime > 0) drawingTime else SystemClock.uptimeMillis()
+        var left = false
+        fill.color = cHit
+        fill.strokeCap = Paint.Cap.ROUND
+        for (i in 1 until spots) {
+            val t = if (animate) 1 - (now - times[i]) / 450f else 1f
+            if (t <= 0f) continue
+            left = true
+            fill.strokeWidth = (1.5f + 5f * t.coerceAtMost(1f)) * dp
+            c.drawLine(trail[2 * i - 2], trail[2 * i - 1], trail[2 * i], trail[2 * i + 1], fill)
+        }
+        if (left && animate) moving = true
+        if (slider?.sliding != true && (!left || !animate)) tracing = false
+    }
+
+    private fun spot(x: Float, y: Float, at: Long) {
+        if (spots == times.size) {
+            // Πολύ μεγάλο ίχνος: μένει ένα σημείο στα δύο.
+            spots /= 2
+            begun /= 2
+            for (i in 0 until spots) { trail[2 * i] = trail[4 * i]; trail[2 * i + 1] = trail[4 * i + 1]; times[i] = times[2 * i] }
+        }
+        trail[2 * spots] = x
+        trail[2 * spots + 1] = y
+        times[spots++] = at
     }
 
     private val path = android.graphics.Path()
@@ -593,9 +648,9 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
                 if (e.actionMasked == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(e)
                 down(e.getPointerId(i), e.getX(i), e.getY(i))
             }
-            MotionEvent.ACTION_MOVE -> for (p in 0 until e.pointerCount) fingers.find { it.id == e.getPointerId(p) }?.let { move(it, e.getX(p)) }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> fingers.find { it.id == e.getPointerId(i) }?.let { up(it) }
-            MotionEvent.ACTION_CANCEL -> { fingers.forEach { stop(it); if (it.words >= 0) { out.selectWords(0); out.eraseSelected() } }; fingers.clear(); invalidate() }
+            MotionEvent.ACTION_MOVE -> for (p in 0 until e.pointerCount) fingers.find { it.id == e.getPointerId(p) }?.let { if (it !== slider || !trace(it, e, p)) move(it, e.getX(p)) }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> fingers.find { it.id == e.getPointerId(i) }?.let { if (it === slider) trace(it, e, i); up(it) }
+            MotionEvent.ACTION_CANCEL -> { fingers.forEach { stop(it); if (it.words >= 0) { out.selectWords(0); out.eraseSelected() } }; fingers.clear(); slider = null; invalidate() }
         }
         return true
     }
@@ -603,7 +658,7 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
     private fun down(id: Int, x: Float, y: Float) {
         // Όποιο δάχτυλο κρατούσε γράμμα δεν μπορεί πια να το αλλάξει σε σύμβολο.
         // Το enter γράφεται στο σήκωμα· αν προλάβει άλλο δάχτυλο, γράφεται πρώτα αυτό.
-        fingers.toList().forEach { if (it.options.isNotEmpty() || it.key?.act == Do.ENTER) up(it) else if (it.key?.act == Do.LETTER || it.key?.act == Do.SPACE) stop(it) }
+        fingers.toList().forEach { if (it.sliding || it.options.isNotEmpty() || it.key?.act == Do.ENTER) up(it) else if (it.key?.act == Do.LETTER || it.key?.act == Do.SPACE) stop(it) }
         if (y < chipBar) {
             feel.tap()
             val n = if (paste > 0 && (x < barFrom || x >= barTo)) PASTE else if (note != null) -1 else if (clip != null) CLIP else ((x - barFrom) / slot).toInt().coerceIn(0, 2)
@@ -634,6 +689,12 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
         feel.tap(when (k.act) { Do.SPACE -> Feel.Tap.SPACE; Do.DEL -> Feel.Tap.DELETE; Do.ENTER -> Feel.Tap.ENTER; else -> Feel.Tap.KEY })
         when (k.act) {
             Do.LETTER -> if (k.label == ";" && gx < .8f) out.symbol(";") else {
+                slider = f.takeIf { page == Do.LETTERS && out.slides() }
+                spots = 0
+                begun = 0
+                rest = null
+                tracing = false
+                spot(x, y, SystemClock.uptimeMillis())
                 out.letter(gx, gy * ROW)
                 if (k.hint.isNotEmpty()) later(f, hold) { open(f) }
             }
@@ -672,6 +733,102 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
         invalidate()
     }
 
+    /** Ακολουθεί το δάχτυλο που άγγιξε γράμμα. Μόλις ξεφύγει από αυτό γράφει λέξη με σύρσιμο· true όσο το κάνει. */
+    private fun trace(f: Finger, e: MotionEvent, p: Int): Boolean {
+        for (h in 0 until e.historySize) step(f, e.getHistoricalX(p, h), e.getHistoricalY(p, h), e.getHistoricalEventTime(h))
+        step(f, e.getX(p), e.getY(p), e.eventTime)
+        if (f.sliding) invalidate()
+        return f.sliding
+    }
+
+    private fun step(f: Finger, x: Float, y: Float, at: Long) {
+        spot(x, y, at)
+        if (!f.sliding) {
+            val far = hypot(x - f.x0, y - f.y0) / u
+            // Με ανοιχτές επιλογές το δάχτυλο διαλέγει τόνο ή σύμβολο, εκτός αν φύγει μακριά τους.
+            if (f.options.isNotEmpty()) {
+                val n = f.home + (x - f.x0) / (.85f * u)
+                if (n > -1.5f && n < f.options.size + .5f && y - f.y0 < .9f * rh) return
+                f.options = emptyList()
+                f.held = false
+            }
+            if (far > .35f) stop(f)
+            if (far < .75f) return
+            f.sliding = true
+            tracing = true
+        }
+        val gx = x / u
+        val gy = (y - bar) / rh
+        val k = ending(gx, gy)
+        if (k == null) {
+            val left = rest?.let { if (it.row == 3) gy < 2.9f else gx > .85f || gy > 1.05f } ?: return
+            if (left) {
+                rest = null
+                begun = spots - 1
+            }
+            return
+        }
+        if (rest == null) {
+            if (!f.wrote && slipped(f)) return
+            if (word(f, true)) {
+                dotted = false
+                if (k.act == Do.SPACE) pressed(k, Feel.Tap.SPACE)
+            }
+            rest = k
+        }
+        if (k.act != Do.SPACE && !dotted) {
+            dotted = true
+            pressed(k, Feel.Tap.KEY)
+            out.symbol(k.label)
+        }
+    }
+
+    /** Τόσο μικρή και γρήγορη κίνηση είναι πάτημα που γλίστρησε: το γράμμα του έχει ήδη γραφτεί. */
+    private fun slipped(f: Finger) = hypot(trail[2 * spots - 2] - f.x0, trail[2 * spots - 1] - f.y0) < 1.5f * u && times[spots - 1] - f.at < 80
+
+    private fun pressed(k: Key, t: Feel.Tap) {
+        feel.tap(t)
+        released[k] = SystemClock.uptimeMillis()
+    }
+
+    /**
+     * Το πλήκτρο που κλείνει τη λέξη, αν το σύρσιμο περνά από πάνω του: κενό, τελεία, κόμμα, ερωτηματικό. Θέλει λίγο βάθος, γιατί στα γράμματα
+     * της κάτω σειράς το δάχτυλο ξεφεύγει συχνά ως την άκρη του κενού.
+     */
+    private fun ending(gx: Float, gy: Float): Key? {
+        if (gy < .9f && gx < .7f) return keys.find { it.label == ";" && it.row == 0 }
+        if (gy < 3.3f) return null
+        val space = keys.find { it.act == Do.SPACE }
+        // Στο όριο τελείας και enter κερδίζει η τελεία, και δίπλα στο κενό το κενό.
+        val k = keys.find { it.row == 3 && gx >= it.x && gx < it.x + it.w + if (it.label == ".") .2f else 0f } ?: return null
+        return when (k.act) {
+            Do.SPACE -> k
+            Do.TEXT -> if (space != null && (if (k.x < space.x) gx > k.x + k.w - .2f else gx < k.x + .2f)) space else k
+            else -> null
+        }
+    }
+
+    /** Γράφει τη λέξη από το [begun] ως εδώ. Με [to] την κλείνει το κενό ή η στίξη, και το σύρσιμο συνεχίζεται. */
+    private fun word(f: Finger, to: Boolean): Boolean {
+        val a = begun
+        val from = f.wrote
+        // Ένα τρέμουλο στην άκρη του κενού δεν είναι λέξη: πρέπει να έφτασε ως κάποιο γράμμα.
+        if (from && (a until spots).none { trail[2 * it + 1] < bar + 2.7f * rh && hypot(trail[2 * it] - trail[2 * a], trail[2 * it + 1] - trail[2 * a + 1]) > .25f * u }) return false
+        f.wrote = true
+        val path = FloatArray(2 * (spots - a)) { if (it % 2 == 0) trail[2 * a + it] / u else (trail[2 * a + it] - bar) / rh * ROW }
+        if (to) {
+            // Από τις προηγούμενες λέξεις μένει μόνο η ουρά που σβήνει.
+            val now = times[spots - 1]
+            val cut = if (animate) (0 until spots).first { now - times[it] < 450 } else spots - 1
+            trail.copyInto(trail, 0, 2 * cut, 2 * spots)
+            times.copyInto(times, 0, cut, spots)
+            spots -= cut
+            begun = spots - 1
+        }
+        out.slide(path, from, to)
+        return true
+    }
+
     private fun move(f: Finger, x: Float) {
         if (f.options.isNotEmpty()) {
             val n = (f.home + ((x - f.x0) / (.85f * u)).roundToInt()).coerceIn(f.options.indices)
@@ -708,6 +865,11 @@ class KeyboardView(ctx: Context, private val app: Listener) : View(ctx) {
     private fun up(f: Finger) {
         fingers -= f
         stop(f)
+        if (f === slider) slider = null
+        if (f.sliding) {
+            if (rest == null && (f.wrote || !slipped(f))) word(f, false)
+            return invalidate()
+        }
         if (f.chip in 0..2 && !f.held) strip.at(f.chip)?.let { out.pick(it, false) }
         if (f.chip == PASTE || f.chip == CLIP) out.paste()
         if (f.key?.act == Do.SPACE && !f.held && !f.moved) out.spaceUp()

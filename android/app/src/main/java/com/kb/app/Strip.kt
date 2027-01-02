@@ -4,6 +4,7 @@ package com.kb.app
  * Τι δείχνει η μπάρα. Τρεις σταθερές θέσεις: αριστερά ό,τι πατήθηκε, στη μέση η διόρθωση, δεξιά μία εναλλακτική.
  * Στη μέση και αριστερά το κείμενο ακολουθεί κάθε γράμμα. Η εναλλακτική και οι προβλέψεις
  * αλλάζουν μόνο όταν σταματήσει για λίγο το γράψιμο: έτσι η μπάρα δεν τρεμοπαίζει.
+ * Μετά από σύρσιμο: στη μέση η λέξη που γράφτηκε, δεξιά και αριστερά οι επόμενες πιο πιθανές.
  */
 class Strip {
     class Slot {
@@ -31,7 +32,10 @@ class Strip {
     fun update(list: List<Chip>, now: Long) {
         last = list
         val best = list.find { it.kind == 'b' }
-        if (best != null) {
+        if (list.any { it.kind == 's' }) {
+            for ((i, n) in intArrayOf(2, 0, 1).withIndex()) slots[i].set(list.getOrNull(n), now, true)
+            wait = 0
+        } else if (best != null) {
             slots[0].set(list.find { it.kind == 'r' } ?: Chip('r', best.label, best.full, best.plain), now, false)
             slots[1].set(best, now, false)
             wait = 420

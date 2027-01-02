@@ -411,7 +411,77 @@ fn chosen_case_is_kept_and_saved() {
     assert_eq!(typed(&mut d, "my apple "), "my apple");
 }
 
+/// Η μεσαία πρόταση είναι πάντα αυτή που θα γράψει το κενό, όπου κι αν πατηθεί.
+#[test]
+fn middle_is_what_space_writes() {
+    let m = model();
+    for (greek, text) in [(true, "α ε εεε ω τι χμμ κανεισ ευχα χθεσινοβρα καλα ειμαι στο σπιτι λονο μπρεζανα και ερχομαι σε λιγο αντε α ναι"), (false, "i a o the teh hm yo what are you doing tomorow zorpix and x then eh ok")] {
+        for y in [3.05, 3.5, 3.9] {
+            let mut d = Decoder::new(&m, Params::default(), greek);
+            d.set_greek(greek);
+            for w in text.split(' ') {
+                let mut mid = String::new();
+                for k in w.chars() {
+                    let (x, y) = CENTERS[char_key(k).unwrap() as usize];
+                    d.touch(x, y);
+                    mid = d.bar().into_iter().find(|c| c.kind == 'b').unwrap().full;
+                }
+                d.touch(4.5, y * ROW_H);
+                assert_eq!(d.text(), mid, "{w}");
+            }
+        }
+    }
+}
+
+/// «Α», «Ε», «Εεε»: τα επιφωνήματα μένουν όπως γράφτηκαν.
+#[test]
+fn interjections_stay() {
+    let m = model();
+    let mut d = Decoder::new(&m, Params::default(), true);
+    for before in ["", "ναι ", "και μου λέει ", "τι έγινε; "] {
+        for w in ["α", "ε", "ω", "εε", "εεε", "αχ", "ωχ", "ουφ", "μπα", "χμ", "χμμ", "μμ"] {
+            d.begin(before);
+            assert_eq!(typed(&mut d, &format!("{w} ")), w, "{before}");
+        }
+    }
+}
+
+/// Μισή λέξη και κενό: μένει όπως γράφτηκε, και η φράση συνεχίζει να διορθώνεται.
+#[test]
+fn half_words_do_not_stop_correction() {
+    let m = model();
+    let mut d = Decoder::new(&m, Params::default(), true);
+    assert_eq!(typed(&mut d, "χθεσινοβρα "), "χθεσινοβρα");
+    assert!(typed(&mut d, "θα ερθω αυριο ").ends_with("θα έρθω αύριο"));
+}
+
 /// Η μπάρα δείχνει μόνο λέξεις που υπάρχουν, ή ακριβώς όσα πατήθηκαν.
+/// Το δάχτυλο περνά ακριβώς από τα κέντρα των γραμμάτων. Τα πραγματικά ίχνη τα μετρά το `slides`.
+#[test]
+fn sliding_finds_common_words() {
+    let m = model();
+    for (greek, before, words) in [
+        (true, "", "και να το τι πω ναι δεν θα είναι καλημέρα ευχαριστώ σήμερα αύριο δουλειά κάνεις σπίτι"),
+        (true, "καλημέρα ", "τι πώς όλα μαμά αλλά άλλα ξέρω"),
+        (false, "", "the you hello what good thanks tomorrow are"),
+        (false, "see ", "you her them tomorrow"),
+    ] {
+        let mut d = Decoder::new(&m, Params::default(), greek);
+        for w in words.split(' ') {
+            d.begin(before);
+            let path: Vec<Spot> = word_keys(w).iter().map(|&k| CENTERS[k as usize]).collect();
+            let found = d.slide(&path, (false, false), 3);
+            assert!(!found.is_empty() && found.len() <= 3, "{w}");
+            let plain = |s: &str| word_keys(&s.to_lowercase());
+            assert!(found.iter().any(|f| plain(&f.1) == plain(w)), "{before}{w}: {found:?}");
+            assert!(found.iter().all(|f| f.1.chars().all(|c| c.is_ascii() != greek)), "{found:?}");
+        }
+        // Άκυρα ίχνη δεν δίνουν λέξη και δεν κολλάνε.
+        d.begin(before);
+        for path in [vec![], vec![(1.0, 1.0)], vec![(1.0, 1.0); 50], vec![(f32::NAN, 1.0); 3]] { d.slide(&path, (false, false), 3); }
+    }
+}
+
 #[test]
 fn bar_never_invents_words() {
     let m = model();

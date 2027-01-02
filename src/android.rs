@@ -2,7 +2,7 @@
 //! Το load ετοιμάζει και όσα έχει μάθει, ώστε το loadUser να μην κρατά το πληκτρολόγιο.
 
 use crate::{decoder::*, model::Model, user::User};
-use jni::objects::{JClass, JString};
+use jni::objects::{JClass, JFloatArray, JString};
 use jni::sys::{jboolean, jfloat, jint, jstring};
 use jni::JNIEnv;
 use std::ptr::addr_of_mut;
@@ -71,6 +71,23 @@ pub extern "system" fn Java_com_kb_app_Engine_keep(mut env: JNIEnv, _: JClass, s
 #[no_mangle]
 pub extern "system" fn Java_com_kb_app_Engine_touch(_: JNIEnv, _: JClass, x: jfloat, y: jfloat, capital: jboolean) {
     if capital != 0 { dec().capital(x, y) } else { dec().touch(x, y) }
+}
+
+fn spots(env: &JNIEnv, path: &JFloatArray) -> Vec<Spot> {
+    let mut v = vec![0.0; env.get_array_length(path).unwrap_or(0).max(0) as usize];
+    let _ = env.get_float_array_region(path, 0, &mut v);
+    v.chunks_exact(2).map(|p| (p[0], p[1])).collect()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_kb_app_Engine_cut(env: JNIEnv, _: JClass, path: JFloatArray, from: jboolean, to: jboolean) -> jint {
+    dec().cut(&spots(&env, &path), (from != 0, to != 0)).map_or(-1, |i| i as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_kb_app_Engine_slide(env: JNIEnv, _: JClass, path: JFloatArray, from: jboolean, to: jboolean) -> jstring {
+    let words: Vec<String> = dec().slide(&spots(&env, &path), (from != 0, to != 0), 3).into_iter().map(|x| x.1).collect();
+    give(&env, words.join("\n"))
 }
 
 #[no_mangle]

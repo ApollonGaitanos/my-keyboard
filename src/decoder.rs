@@ -7,6 +7,9 @@ use crate::user::*;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+mod swipe;
+pub use swipe::{Slide, Spot};
+
 #[derive(Clone, Debug)]
 pub struct Params {
     /// Απλωμα των αγγιγμάτων γύρω από το κέντρο του πλήκτρου.
@@ -41,6 +44,8 @@ pub struct Params {
     pub width: f32,
     /// false = κλασικό πληκτρολόγιο: κόβει στο space και διορθώνει κάθε λέξη χωριστά.
     pub joint: bool,
+    /// Γράψιμο με σύρσιμο.
+    pub slide: Slide,
 }
 
 impl Default for Params {
@@ -67,6 +72,7 @@ impl Default for Params {
             beam: 250,
             width: 13.0,
             joint: true,
+            slide: Slide::default(),
         }
     }
 }
@@ -74,6 +80,8 @@ impl Default for Params {
 const NONE: u8 = 255;
 const OTHER: f32 = -1e6;
 const OOV: u32 = u32::MAX;
+/// Η μέση του space.
+const SURE: (f32, f32) = (5.0, 3.5 * ROW_H);
 const UNIFORM: f32 = -4.1; // 1 / εμβαδόν πληκτρολογίου
 
 #[derive(Clone, Copy)]
@@ -133,6 +141,9 @@ pub struct Decoder<'m> {
     /// Αγγίγματα που άρχισαν λέξη με κεφαλαίο επίτηδες, όχι επειδή αρχίζει πρόταση.
     caps: Vec<bool>,
     beams: Vec<Vec<Hyp>>,
+    /// Αν το τελευταίο άγγιγμα ήταν κενό: οι υποθέσεις όπου είναι σίγουρα κενό. Αυτές φαίνονται, ώστε το κενό να γράφει ό,τι έδειχνε η μπάρα.
+    /// Ένα κενό που έπεσε κοντά στα γράμματα μπορεί να αλλάξει σημασία μόνο αν ακολουθήσει κι άλλο γράμμα.
+    sure: Vec<Hyp>,
     ctx: HashMap<(u32, u32), Ctx>,
     kept: Option<Kept>,
     /// Τα γράμματα και οι τόνοι της τελευταίας λέξης πριν από το `begin`.
@@ -165,7 +176,7 @@ fn low(c: char) -> char {
 
 impl<'m> Decoder<'m> {
     pub fn new(m: &'m Model, p: Params, greek_layout: bool) -> Self {
-        let mut d = Decoder { m, p, user: Default::default(), greek: greek_layout, before: (BOS, BOS), hist: vec![], touches: vec![], marks: vec![], caps: vec![], beams: vec![], ctx: HashMap::new(), kept: None, old: Default::default() };
+        let mut d = Decoder { m, p, user: Default::default(), greek: greek_layout, before: (BOS, BOS), hist: vec![], touches: vec![], marks: vec![], caps: vec![], beams: vec![], sure: vec![], ctx: HashMap::new(), kept: None, old: Default::default() };
         d.reset();
         d
     }
@@ -439,6 +450,12 @@ impl<'m> Decoder<'m> {
         }
     }
 
+    /// Αν πατήθηκε μόνο ένα επιφώνημα («α», «ε», «ω») ενώ η `w` θέλει κι άλλα γράμματα: το «α» δεν γίνεται «θα».
+    /// Τα άρθρα όχι: ένα «ο» στη θέση του «το» είναι συνήθως γράμμα που δεν πιάστηκε, και το δείχνουν οι γύρω λέξεις.
+    fn whole(&self, start: u32, end: u32, w: u32) -> bool {
+        end == start + 1 && self.greek && "αεω".contains(key_char(self.key(start as usize), true)) && word_keys(&self.name(w).to_lowercase()).len() > 1
+    }
+
     /// Ο τόνος που έβαλε ο χρήστης πρέπει να υπάρχει στη λέξη, στην ίδια θέση.
     fn respects(&self, start: u32, end: u32, w: u32) -> bool {
         let (a, b) = (start as usize, end as usize);
@@ -448,6 +465,37 @@ impl<'m> Decoder<'m> {
     }
 
     fn press(&mut self, x: f32, y: f32, mark: Option<char>, cap: bool) {
+        let space = nearest(x, y) == SPACE;
+        if space && (x, y) != SURE {
+            self.advance(SURE.0, SURE.1, None, false);
+            self.sure = self.beams.pop().unwrap();
+            self.drop_last();
+        }
+        self.advance(x, y, mark, cap);
+        if space && (x, y) == SURE {
+            self.sure = self.beams.last().unwrap().clone();
+        }
+    }
+
+    fn drop_last(&mut self) {
+        self.touches.pop();
+        self.marks.pop();
+        self.caps.pop();
+    }
+
+    /// Αν πατηθεί τώρα κενό, τι θα γραφτεί. Το ίδιο δείχνει και η μπάρα όσο γράφεται η λέξη: η μεσαία πρόταση είναι πάντα αυτή που θα μπει.
+    fn upcoming(&mut self) -> Vec<Word> {
+        if self.is_empty() || self.key(self.len() - 1) == SPACE {
+            return self.best(1).remove(0);
+        }
+        self.press(SURE.0, SURE.1, None, false);
+        let ws = self.best(1).remove(0);
+        self.beams.pop();
+        self.drop_last();
+        ws
+    }
+
+    fn advance(&mut self, x: f32, y: f32, mark: Option<char>, cap: bool) {
         let m = self.m;
         let p = self.p.clone();
         let t = self.touches.len() as u32;
@@ -579,7 +627,7 @@ impl<'m> Decoder<'m> {
                     continue;
                 }
                 for wi in nd.words..nd.words + nd.nwords as u32 {
-                    if !self.allowed(look.word(wi)) || !self.respects(h.start, t, look.word(wi)) {
+                    if !self.allowed(look.word(wi)) || !self.respects(h.start, t, look.word(wi)) || self.whole(h.start, t, look.word(wi)) {
                         continue;
                     }
                     let w = self.finish_word(h, look.word(wi), cost);
@@ -618,6 +666,19 @@ impl<'m> Decoder<'m> {
         if !p.joint && near == SPACE {
             v.sort_by(|a, b| b.score.total_cmp(&a.score));
             v.truncate(1);
+        }
+        // Αν η λέξη σταμάτησε στη μέση μιας μακριάς («χθεσινοβρα»), καμία υπόθεση δεν τελειώνει εδώ: μένει όπως πατήθηκε, και η φράση συνεχίζεται.
+        if near == SPACE && t > 0 && !v.iter().any(|h| h.node == 0) {
+            self.touches.pop();
+            let raw = self.held(1);
+            self.touches.push((x, y));
+            for h in raw {
+                let w = self.finish_oov(&h, t);
+                let s = w.score + lp[26];
+                v.push(Hyp { score: s, f: s + w.f, start: t + 1, ..w });
+            }
+        } else if v.is_empty() && near != SPACE {
+            v = self.held(1);
         }
         // Η ιστορία γράφεται μόνο για όσες υποθέσεις επέζησαν.
         for h in &mut v {
@@ -772,11 +833,17 @@ impl<'m> Decoder<'m> {
     }
 
     pub fn backspace(&mut self) {
-        if self.touches.pop().is_some() {
-            self.marks.pop();
-            self.caps.pop();
+        if self.is_empty() {
+            return;
+        }
+        self.drop_last();
+        self.beams.pop();
+        self.ctx.clear();
+        // Αν έμεινε κενό στο τέλος, ξαναφαίνεται ό,τι έγραψε εκείνο.
+        if let Some(&(x, y)) = self.touches.last().filter(|t| nearest(t.0, t.1) == SPACE) {
+            self.drop_last();
             self.beams.pop();
-            self.ctx.clear();
+            self.press(x, y, None, false);
         }
     }
 
@@ -790,7 +857,8 @@ impl<'m> Decoder<'m> {
         let look = Look { m: self.m, u: &user };
         let t = self.touches.len() as u32;
         let omit = self.p.omit;
-        let beam = self.beams.last().unwrap().clone();
+        let spaced = self.p.joint && self.touches.last().is_some_and(|p| nearest(p.0, p.1) == SPACE);
+        let beam = if spaced { self.sure.clone() } else { self.beams.last().unwrap().clone() };
         let mut ends: Vec<(f32, u32, Option<Hist>)> = vec![];
         for h in &beam {
             if h.pend != NONE {
@@ -859,7 +927,7 @@ impl<'m> Decoder<'m> {
 
     /// Κλείνει οριστικά τις πρώτες `n` λέξεις, για να μη μεγαλώνει άπειρα η σύνθεση.
     pub fn freeze(&mut self, n: usize) {
-        let ws = self.best(1).remove(0);
+        let ws = self.upcoming();
         if n == 0 || n >= ws.len() {
             return;
         }
@@ -893,9 +961,9 @@ impl<'m> Decoder<'m> {
             let (c2, c1) = self.before;
             return self.predict(c2, c1, 3).iter().map(|w| chip('n', w, "")).collect();
         }
-        let all = self.shown(5);
+        let all = self.scored(5);
         let join = |w: &[Word]| w.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
-        let best = &all[0].1;
+        let best = &self.upcoming();
         let (a, b) = self.raw_word();
         let cut = best.iter().position(|w| w.touches.1 > a).unwrap_or(best.len());
         let head = join(&best[..cut]);
@@ -931,7 +999,7 @@ impl<'m> Decoder<'m> {
             for i in begins.into_iter().filter(|_| b - a > 1) {
                 more.extend(self.complete(best[i].touches.0, 4).into_iter().map(|(s, w)| (s, chip('a', &w, &join(&best[..i])))));
             }
-            for (s, ws) in &all[1..] {
+            for (s, ws) in &all {
                 let i = ws.iter().zip(best).take_while(|(a, b)| a.text == b.text).count().min(ws.len() - 1);
                 // Ό,τι δεν είναι λέξη δεν προτείνεται ποτέ· αυτό που πατήθηκε έχει δική του θέση.
                 if ws[i..].iter().all(|w| w.known) {
@@ -964,10 +1032,10 @@ impl<'m> Decoder<'m> {
         }
     }
 
-    /// Αν αυτά τα γράμματα είναι η αρχή κάποιας λέξης, ακόμα και με λάθος. Όσο γράφεται, ο τόνος δεν μαντεύεται: το «ευχα» θα γίνει «ευχαριστώ», όχι «ευχά».
-    fn half(&self, start: usize) -> bool {
+    /// Αν αυτά τα γράμματα είναι η αρχή κάποιας λέξης. Τότε ο τόνος δεν μαντεύεται: το «ευχα» ήταν να γίνει «ευχαριστώ», όχι «ευχά».
+    fn half(&self, a: usize, b: usize) -> bool {
         let look = Look { m: self.m, u: &self.user };
-        self.beams.last().unwrap().iter().any(|h| h.start as usize == start && h.node != OOV && h.node != 0 && look.node(h.node).n > 0)
+        look.walk(&(a..b).map(|i| self.key(i)).collect::<Vec<u8>>()).iter().any(|&n| look.node(n).n > 0)
     }
 
     /// Οι κόμβοι από τους οποίους περνά μια λέξη πριν τελειώσει.
@@ -1039,26 +1107,11 @@ impl<'m> Decoder<'m> {
         v.into_iter().take(2).map(|i| self.name(i)).collect()
     }
 
-    /// Ό,τι φαίνεται στο πεδίο. Το πρώτο γράμμα μιας λέξης μένει όπως πατήθηκε, μέχρι να έρθει κι άλλο.
-    fn shown(&mut self, n: usize) -> Vec<(f32, Vec<Word>)> {
-        let mut all = self.scored(n);
-        let (a, b) = self.raw_word();
-        if b - a == 1 && b == self.touches.len() {
-            let raw = self.literal(a, b);
-            if let Some(w) = all[0].1.last_mut() {
-                if w.touches == (a, b) && crate::layout::word_keys(&w.text.to_lowercase()) != crate::layout::word_keys(&raw) {
-                    w.text = raw;
-                }
-            }
-        }
-        all
-    }
-
     /// Όλη η κατάσταση για την οθόνη, μία εγγραφή ανά γραμμή, πεδία με tab.
     pub fn state(&mut self) -> String {
         let mut s = String::new();
         if !self.touches.is_empty() {
-            for w in &self.shown(1)[0].1 {
+            for w in &self.upcoming() {
                 s += &format!("w\t{}\t{}\t{}\n", w.text, w.touches.0, w.touches.1);
             }
         }
@@ -1096,7 +1149,7 @@ impl<'m> Decoder<'m> {
                 s.pop();
                 s.push('ς');
             }
-            if !drawn && self.greek && self.marks[a..b].iter().all(|m| m.is_none()) && !(b == self.touches.len() && self.half(a)) { self.m.guess_accent(&s) } else { s }
+            if !drawn && self.greek && self.marks[a..b].iter().all(|m| m.is_none()) && !self.half(a, b) { self.m.guess_accent(&s) } else { s }
         };
         Word { text, touches: (a, b), known }
     }

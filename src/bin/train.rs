@@ -350,7 +350,7 @@ fn main() {
             let s = subs[lang].get(w).copied().unwrap_or(0.0) + said[lang].get(w).map_or(0.0, |c| c.n as f64);
             let b = web[lang].get(w).map_or(0.0, |c| c.n as f64);
             if s + b < 4.0 && !extra.contains(w.as_str()) && !given.contains_key(w) { continue }
-            if w.chars().count() == 1 && !["i", "a", "η", "ή", "ο", "ω"].contains(&w.as_str()) { continue }
+            if w.chars().count() == 1 && !["i", "a", "η", "ή", "ο", "ω", "α", "ε"].contains(&w.as_str()) { continue }
             v.push((w, 0.65 * s / (2.0 * ts) + 0.35 * b / tw, s, b));
         }
         // Τι είναι πραγματική λέξη: ό,τι ξέρουν τα ορθογραφικά λεξικά ή το Βικιλεξικό, με μικρά ή σαν όνομα.
